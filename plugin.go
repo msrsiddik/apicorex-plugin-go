@@ -39,15 +39,18 @@ import (
 
 // Tenant context headers Core injects after resolving the device token.
 const (
-	HeaderTenantID    = "X-ApiCoreX-Tenant-ID"
-	HeaderTenantSlug  = "X-ApiCoreX-Tenant-Slug"
-	HeaderSchema      = "X-ApiCoreX-Schema"
-	HeaderBranchID    = "X-ApiCoreX-Branch-ID"
-	HeaderBranchSlug  = "X-ApiCoreX-Branch-Slug"
-	HeaderUserID      = "X-ApiCoreX-User-ID"
-	HeaderUserType    = "X-ApiCoreX-User-Type"
-	HeaderRoles       = "X-ApiCoreX-Roles"
-	HeaderPermissions = "X-ApiCoreX-Permissions"
+	HeaderTenantID   = "X-ApiCoreX-Tenant-ID"
+	HeaderTenantSlug = "X-ApiCoreX-Tenant-Slug"
+	HeaderSchema     = "X-ApiCoreX-Schema"
+	// HeaderTenantSchema carries the tenant's base schema, for calling another
+	// plugin — see tenantschema.go.
+	HeaderTenantSchema = "X-ApiCoreX-Tenant-Schema"
+	HeaderBranchID     = "X-ApiCoreX-Branch-ID"
+	HeaderBranchSlug   = "X-ApiCoreX-Branch-Slug"
+	HeaderUserID       = "X-ApiCoreX-User-ID"
+	HeaderUserType     = "X-ApiCoreX-User-Type"
+	HeaderRoles        = "X-ApiCoreX-Roles"
+	HeaderPermissions  = "X-ApiCoreX-Permissions"
 	// HeaderTokenHash is the sha256 of the bearer device token, injected by Core
 	// so logout/branch-switch can act on the exact token row without ever seeing
 	// the raw token.
