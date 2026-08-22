@@ -1,0 +1,73 @@
+# apicorex-plugin-go
+
+An optional Go runtime for writing [ApiCoreX](https://github.com/msrsiddik/apicorex)
+plugins: it serves the manifest and health endpoints, registers with Core,
+runs the heartbeat, and reads the trusted tenant headers Core injects.
+
+```go
+p := plugin.New(plugin.Config{
+    Name:          "accounting",
+    Version:       "0.1.0",
+    PluginAddr:    ":50055",
+    PluginBaseURL: os.Getenv("PLUGIN_BASE_URL"),
+    CoreURL:       os.Getenv("CORE_URL"),
+    APIKey:        os.Getenv("PLUGIN_API_KEY"),
+})
+
+p.GET("/accounts", listAccounts)
+p.Migration("0001", "chart of accounts", upSQL, downSQL)
+p.DeclarePermissions(plugin.DeclaredPermission{Key: "accounting.view", ...})
+
+return p.Run(ctx)
+```
+
+## Optional, and meant to stay that way
+
+Core's plugin contract is plain HTTP. That is what lets a plugin be written in
+any language, and two of ours are not Go. **This module is a convenience for the
+majority case; the HTTP contract in
+[PLUGIN_GUIDE.md](https://github.com/msrsiddik/apicorex/blob/main/PLUGIN_GUIDE.md)
+is the normative one.** Core does not know this module exists, and nothing here
+may become the only practical way to write a plugin.
+
+Where the two ever disagree, the guide is right and this is a bug.
+
+## Why it exists
+
+Every plugin used to carry its own copy of this file. That was the right call
+while there were three plugins in three languages — a shared module would have
+served one of them. By the third Go plugin it meant the manifest contract
+changing in three places, and the two existing copies had already drifted about
+35% apart, so "keep them in sync" had stopped describing what was happening.
+
+The code began as `schoolyze-server/internal/plugin`; that repo's history holds
+everything before v0.1.0. `git-subtree` and `git-filter-repo` were both
+unavailable on the machine where the move happened, so the files were copied
+rather than replanted with their commits.
+
+## What it gives you
+
+| | |
+|---|---|
+| `New`, `Run` | Manifest + health endpoints, registration with retry, heartbeat, graceful deregister on shutdown |
+| `GET`/`POST`/`PUT`/`PATCH`/`DELETE`, `Handle` | Route registration that also records manifest metadata and OpenAPI operations |
+| `Public`, `Internal`, `Static` | Routes outside the normal auth path |
+| `Migration` | Per-tenant DDL, run by Identity into your own schema |
+| `DeclarePermissions`, `DeclareRoles`, `DeclareFeatures` | Your RBAC and module vocabulary, offered to Identity |
+| `TenantID`, `SchemaName`, `BranchID`, `UserID`, `Roles`, `Permissions`, `HasPermission` | The trusted headers, read rather than parsed at each call site |
+| `RequirePermission`, feature guards | Enforcement helpers |
+
+## Two things worth reading before you use it
+
+**`SchemaName(c)` is your schema, not the tenant's.** Core sends
+`tenant_<slug>__<your plugin>`, a schema no other plugin's database role can
+reach. Set your `search_path` from it; never build the name yourself.
+
+**Money is an integer in the smallest currency unit.** `amount_poisha BIGINT`.
+Not a float, not `NUMERIC`. See the plugin guide's Money section for why this is
+a platform rule rather than a preference.
+
+## Versioning
+
+Pre-1.0. The shell and navigation contract are expected to change, and this
+module will change with them.
