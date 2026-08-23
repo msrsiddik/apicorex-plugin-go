@@ -45,12 +45,14 @@ const (
 	// HeaderTenantSchema carries the tenant's base schema, for calling another
 	// plugin — see tenantschema.go.
 	HeaderTenantSchema = "X-ApiCoreX-Tenant-Schema"
-	HeaderBranchID     = "X-ApiCoreX-Branch-ID"
-	HeaderBranchSlug   = "X-ApiCoreX-Branch-Slug"
-	HeaderUserID       = "X-ApiCoreX-User-ID"
-	HeaderUserType     = "X-ApiCoreX-User-Type"
-	HeaderRoles        = "X-ApiCoreX-Roles"
-	HeaderPermissions  = "X-ApiCoreX-Permissions"
+	// HeaderNav carries the suite's merged sidebar — see nav.go.
+	HeaderNav         = "X-ApiCoreX-Nav"
+	HeaderBranchID    = "X-ApiCoreX-Branch-ID"
+	HeaderBranchSlug  = "X-ApiCoreX-Branch-Slug"
+	HeaderUserID      = "X-ApiCoreX-User-ID"
+	HeaderUserType    = "X-ApiCoreX-User-Type"
+	HeaderRoles       = "X-ApiCoreX-Roles"
+	HeaderPermissions = "X-ApiCoreX-Permissions"
 	// HeaderTokenHash is the sha256 of the bearer device token, injected by Core
 	// so logout/branch-switch can act on the exact token row without ever seeing
 	// the raw token.
@@ -156,6 +158,7 @@ type Plugin struct {
 	public     map[string]bool
 	perms      map[string]string // "METHOD path" -> required permission
 	migrations []Migration
+	nav        []NavItem
 	// Vocabulary this plugin governs, advertised to Identity via the manifest.
 	declaredPerms    []DeclaredPermission
 	declaredRoles    []DeclaredRole
@@ -419,6 +422,7 @@ func (p *Plugin) buildManifest() map[string]any {
 		"public_paths":    publicPaths,
 		"domain_surfaces": domainSurfaces,
 		"migrations":      p.migrations,
+		"nav":             p.nav,
 		"permissions":     declaredPerms,
 		"roles":           declaredRoles,
 		"features":        declaredFeatures,
