@@ -41,15 +41,22 @@ import (
 const (
 	HeaderTenantID   = "X-ApiCoreX-Tenant-ID"
 	HeaderTenantSlug = "X-ApiCoreX-Tenant-Slug"
+	// HeaderTenantName and HeaderBranchName are display names for a header; the
+	// slugs beside them identify, and are not meant to be read by a person.
+	HeaderTenantName = "X-ApiCoreX-Tenant-Name"
 	HeaderSchema     = "X-ApiCoreX-Schema"
 	// HeaderTenantSchema carries the tenant's base schema, for calling another
 	// plugin — see tenantschema.go.
 	HeaderTenantSchema = "X-ApiCoreX-Tenant-Schema"
 	// HeaderNav carries the suite's merged sidebar — see nav.go.
-	HeaderNav         = "X-ApiCoreX-Nav"
-	HeaderBranchID    = "X-ApiCoreX-Branch-ID"
-	HeaderBranchSlug  = "X-ApiCoreX-Branch-Slug"
-	HeaderUserID      = "X-ApiCoreX-User-ID"
+	HeaderNav        = "X-ApiCoreX-Nav"
+	HeaderBranchID   = "X-ApiCoreX-Branch-ID"
+	HeaderBranchSlug = "X-ApiCoreX-Branch-Slug"
+	HeaderBranchName = "X-ApiCoreX-Branch-Name"
+	HeaderUserID     = "X-ApiCoreX-User-ID"
+	// HeaderUserName is the acting user's name, for a panel header. Without it a
+	// panel can only show the id, which is what every panel did.
+	HeaderUserName    = "X-ApiCoreX-User-Name"
 	HeaderUserType    = "X-ApiCoreX-User-Type"
 	HeaderRoles       = "X-ApiCoreX-Roles"
 	HeaderPermissions = "X-ApiCoreX-Permissions"
@@ -68,8 +75,35 @@ func SchemaName(c *gin.Context) string { return c.GetHeader(HeaderSchema) }
 func BranchID(c *gin.Context) string   { return c.GetHeader(HeaderBranchID) }
 func BranchSlug(c *gin.Context) string { return c.GetHeader(HeaderBranchSlug) }
 func UserID(c *gin.Context) string     { return c.GetHeader(HeaderUserID) }
-func UserType(c *gin.Context) string   { return c.GetHeader(HeaderUserType) }
-func TokenHash(c *gin.Context) string  { return c.GetHeader(HeaderTokenHash) }
+
+// UserName is who the acting user is, falling back to their id.
+//
+// Falling back rather than rendering nothing: a blank where a name belongs
+// looks broken, and an id at least identifies somebody.
+// TenantName is the institution's display name, falling back to its slug.
+func TenantName(c *gin.Context) string {
+	if n := c.GetHeader(HeaderTenantName); n != "" {
+		return n
+	}
+	return TenantSlug(c)
+}
+
+// BranchName is the current campus's display name, falling back to its slug.
+func BranchName(c *gin.Context) string {
+	if n := c.GetHeader(HeaderBranchName); n != "" {
+		return n
+	}
+	return BranchSlug(c)
+}
+
+func UserName(c *gin.Context) string {
+	if n := c.GetHeader(HeaderUserName); n != "" {
+		return n
+	}
+	return UserID(c)
+}
+func UserType(c *gin.Context) string  { return c.GetHeader(HeaderUserType) }
+func TokenHash(c *gin.Context) string { return c.GetHeader(HeaderTokenHash) }
 func Roles(c *gin.Context) []string {
 	v := c.GetHeader(HeaderRoles)
 	if v == "" {

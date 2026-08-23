@@ -42,6 +42,21 @@ type NavItem struct {
 	// cannot reorder anyone else's.
 	Group string `json:"group,omitempty"`
 	Sort  int    `json:"sort,omitempty"`
+
+	// GroupLabels names the group per locale, for the heading a merged sidebar
+	// puts above the run. Same reasoning as Labels: nobody downstream can
+	// translate it, so the words travel.
+	GroupLabels map[string]string `json:"group_labels,omitempty"`
+
+	// GroupSort orders this group against other plugins' groups. Lower first;
+	// ties fall back to the group name so the menu never reorders itself
+	// between page loads.
+	//
+	// It exists because alphabetical order is an accident: it put the ledger's
+	// three entries above the school's dashboard purely because "accounting"
+	// precedes "schoolyze". A number lets the suite say which product leads
+	// without any plugin knowing what the others are called.
+	GroupSort int `json:"group_sort,omitempty"`
 }
 
 // DeclareNav advertises this plugin's sidebar entries in the manifest.
@@ -62,6 +77,22 @@ type MergedNavItem struct {
 	Icon   string            `json:"icon,omitempty"`
 	Href   string            `json:"href"`
 	Group  string            `json:"group,omitempty"`
+	// GroupLabels names the group per locale — the heading above this run.
+	GroupLabels map[string]string `json:"group_labels,omitempty"`
+}
+
+// GroupLabel picks the group heading's text for a locale, falling back to the
+// group key so a heading is never blank.
+func (m MergedNavItem) GroupLabel(locale string) string {
+	if s, ok := m.GroupLabels[locale]; ok && s != "" {
+		return s
+	}
+	for _, s := range m.GroupLabels {
+		if s != "" {
+			return s
+		}
+	}
+	return m.Group
 }
 
 // Label picks the entry's text for a locale, falling back rather than rendering
