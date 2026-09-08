@@ -154,6 +154,15 @@ type Config struct {
 	PluginAddr    string // bind addr, e.g. :50051
 	PluginBaseURL string // advertised URL Core dials back
 	APIKey        string
+	// ExtraTrustedProxies is how many proxies stand in front of Core — a TLS
+	// terminator, an ingress. Zero for the ordinary deployment, where Core is
+	// the only hop between the caller and the plugin.
+	//
+	// It decides how far into X-Forwarded-For ClientIP reads. Counted rather
+	// than listed by address, because on a container network those addresses
+	// are the scheduler's to choose. Set it too high and callers all look like
+	// one proxy; too low and a caller can name themselves — see clientip.go.
+	ExtraTrustedProxies int
 }
 
 // Migration mirrors the manifest migration shape.
@@ -206,7 +215,16 @@ type Plugin struct {
 func New(cfg Config) *Plugin {
 	gin.SetMode(gin.ReleaseMode)
 	engine := gin.New()
-	engine.Use(gin.Recovery())
+	// No proxy is trusted to name the caller, which turns off gin's own
+	// X-Forwarded-For handling: c.ClientIP() reports the peer — Core — instead
+	// of the leftmost value in a header the caller writes. Its default is the
+	// opposite, and silently so. Read the caller with plugin.ClientIP, which
+	// counts from the end of the chain that our own proxy appended to.
+	if err := engine.SetTrustedProxies(nil); err != nil {
+		// Only ever a malformed CIDR, and nil has none.
+		log.Printf("[plugin] trusted proxies: %v", err)
+	}
+	engine.Use(gin.Recovery(), withTrustedHops(cfg.ExtraTrustedProxies))
 
 	spec := ginopenapi.NewRouter(gin.New(),
 		option.WithTitle(cfg.Name),
