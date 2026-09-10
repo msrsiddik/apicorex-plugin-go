@@ -227,6 +227,11 @@ type route struct {
 type DomainSurface struct {
 	Surface    string `json:"surface"`
 	PathPrefix string `json:"path_prefix"`
+
+	// SessionScoped says this surface takes its tenant from the caller's
+	// session rather than from a slug in the URL. See
+	// DeclareSessionDomainSurface.
+	SessionScoped bool `json:"session_scoped,omitempty"`
 }
 
 // Plugin wraps a real *gin.Engine plus a shadow OpenAPI router for Scalar docs.
@@ -334,8 +339,37 @@ func (p *Plugin) DeclareRoles(roles ...DeclaredRole) {
 // DeclareDomainSurface advertises one of this plugin's URLs as eligible for a
 // tenant's own custom domain (see DomainSurface). Call once per surface —
 // Schoolyze declares "panel", "portal", and "website".
+//
+// For a surface that reads its institution from a slug in the path. Core serves
+// it by writing that slug in, so the handler sees the URL shape it already
+// handles and needs no new trust. A surface behind a session needs
+// DeclareSessionDomainSurface instead.
 func (p *Plugin) DeclareDomainSurface(surface, pathPrefix string) {
 	p.domainSurfaces = append(p.domainSurfaces, DomainSurface{Surface: surface, PathPrefix: pathPrefix})
+}
+
+// DeclareSessionDomainSurface advertises a surface whose institution comes from
+// the caller's session rather than from the URL — a staff panel.
+//
+// Core serves it differently in both directions. It writes no slug, because a
+// tenant named in the URL is not something to trust for a signed-in surface,
+// and it sends HeaderHostPrefix so links render without the prefix the hostname
+// replaced. In return Core takes on the check the slug used to carry: a session
+// belonging to another institution than the hostname names is refused before
+// the request reaches this plugin. Core is the only party holding both facts.
+func (p *Plugin) DeclareSessionDomainSurface(surface, pathPrefix string) {
+	p.domainSurfaces = append(p.domainSurfaces,
+		DomainSurface{Surface: surface, PathPrefix: pathPrefix, SessionScoped: true})
+}
+
+// DeclaredDomainSurfaces returns the declared surfaces, so a plugin's tests can
+// assert which of them are session-scoped. The distinction decides whether Core
+// writes a tenant into the URL or enforces one against the session, and getting
+// it backwards is not something a running system reports clearly.
+func (p *Plugin) DeclaredDomainSurfaces() []DomainSurface {
+	out := make([]DomainSurface, len(p.domainSurfaces))
+	copy(out, p.domainSurfaces)
+	return out
 }
 
 // DeclaredPermissions returns the declared permission vocabulary, so tests can
