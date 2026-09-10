@@ -64,6 +64,23 @@ const (
 	// so logout/branch-switch can act on the exact token row without ever seeing
 	// the raw token.
 	HeaderTokenHash = "X-ApiCoreX-Token-Hash"
+	// HeaderForwardedHost is the hostname the browser asked for.
+	//
+	// Request.Host is not that: Core's proxy overwrites it with this plugin's
+	// own address so the outbound request addresses us. A plugin that resolves
+	// anything from a hostname — an institution from its subdomain, say — must
+	// read this instead, or it reads its own address and silently resolves
+	// nothing.
+	HeaderForwardedHost = "X-ApiCoreX-Forwarded-Host"
+	// HeaderHostPrefix names the path prefix Core removed from the URL because
+	// the request arrived on a host dedicated to this plugin's surface
+	// (Core's PRODUCT_HOSTS). Absent on an ordinary gateway request, which is
+	// every request until a deployment configures one.
+	//
+	// It exists because a path rewrite cannot reach a plugin's output: the same
+	// page must render "/students" on panel.example.com and "/school/students"
+	// on the gateway, and only the plugin renders links.
+	HeaderHostPrefix = "X-ApiCoreX-Host-Prefix"
 )
 
 // These helpers read the trusted tenant context Core injected as X-ApiCoreX-*
@@ -102,8 +119,28 @@ func UserName(c *gin.Context) string {
 	}
 	return UserID(c)
 }
-func UserType(c *gin.Context) string  { return c.GetHeader(HeaderUserType) }
-func TokenHash(c *gin.Context) string { return c.GetHeader(HeaderTokenHash) }
+func UserType(c *gin.Context) string { return c.GetHeader(HeaderUserType) }
+
+// ForwardedHost is the hostname the browser asked for, port included when it
+// sent one ("abc.example.com", "abc.localhost:9999"). Callers comparing it
+// against a configured domain should strip the port themselves.
+//
+// Empty against an older Core that does not inject it, and empty for a request
+// that did not come through Core at all. Treat it as "no host information"
+// rather than as a host: a caller that falls back to a scheme not needing one
+// keeps working, and one that treats empty as a match resolves everybody to
+// the same wrong place.
+func ForwardedHost(c *gin.Context) string { return c.GetHeader(HeaderForwardedHost) }
+
+// HostPrefix is the path prefix Core consumed for this request, or "" when it
+// consumed none.
+//
+// A plugin rendering links should compare it against its own base path rather
+// than trusting it outright — a value naming some other plugin's prefix means
+// the gateway is misconfigured, and rendering links into it would send people
+// to another product rather than produce a visible 404.
+func HostPrefix(c *gin.Context) string { return c.GetHeader(HeaderHostPrefix) }
+func TokenHash(c *gin.Context) string  { return c.GetHeader(HeaderTokenHash) }
 func Roles(c *gin.Context) []string {
 	v := c.GetHeader(HeaderRoles)
 	if v == "" {
