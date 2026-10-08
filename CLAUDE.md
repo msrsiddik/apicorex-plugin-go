@@ -22,6 +22,13 @@ harder to see and easier to break.
   a published tag leaves consumers on the old content and no error anywhere;
   cut a new version instead. This has been done wrong here once.
 
+## The database package pulls in a driver
+
+`pgdb` imports pgx; the root package must not. A plugin with no database
+imports only the root and should compile no driver — keep anything that needs
+pgx inside `pgdb`, and the Core protocol it speaks (`FetchDBConfig`, the
+heartbeat reply, commands) in the root, where it is plain HTTP.
+
 ## Changing the header vocabulary
 
 The `Header*` constants are one half of a contract whose other half is

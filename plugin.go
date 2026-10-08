@@ -29,6 +29,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -251,6 +252,15 @@ type Plugin struct {
 	domainSurfaces   []DomainSurface
 	pluginID         string
 	pluginToken      string
+
+	// The control channel (control.go): the attached pool, and how Run is
+	// stopped when Core asks for a restart.
+	db             DBHook
+	stop           context.CancelFunc
+	restarting     atomic.Bool
+	noticedVersion int64
+	// heartbeatEvery is 15s; tests shorten it.
+	heartbeatEvery time.Duration
 }
 
 // New creates a Plugin with its real Gin engine and shadow OpenAPI router.
@@ -279,7 +289,7 @@ func New(cfg Config) *Plugin {
 		option.WithSecurity("bearerAuth", option.SecurityHTTPBearer("Bearer")),
 		option.WithGlobalSecurity("bearerAuth"),
 	)
-	return &Plugin{cfg: cfg, engine: engine, spec: spec, public: map[string]bool{}, perms: map[string]string{}}
+	return &Plugin{cfg: cfg, engine: engine, spec: spec, public: map[string]bool{}, perms: map[string]string{}, heartbeatEvery: 15 * time.Second}
 }
 
 // Public marks a path as not requiring JWT auth.
@@ -554,7 +564,14 @@ func (p *Plugin) buildManifest() map[string]any {
 }
 
 // Run starts the HTTP server, registers with Core, runs heartbeat, blocks on ctx.
+//
+// It also returns, with a nil error, when Core asks for a restart (see
+// Restarting); main returning then lets the process supervisor start a fresh
+// one.
 func (p *Plugin) Run(ctx context.Context) error {
+	ctx, p.stop = context.WithCancel(ctx)
+	defer p.stop()
+
 	manifest := p.buildManifest()
 	p.engine.GET("/_apicorex/manifest", func(c *gin.Context) { c.JSON(http.StatusOK, manifest) })
 	p.engine.GET("/_apicorex/health", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) })
@@ -585,7 +602,12 @@ func (p *Plugin) Run(ctx context.Context) error {
 	g.Go(func() error { p.heartbeat(gCtx, baseURL); return nil })
 	g.Go(func() error {
 		<-gCtx.Done()
-		p.deregister()
+		// A restart stays registered: Core holds the routes in maintenance
+		// until the next process registers, where deregistering would turn
+		// the gap into "no plugin handles this route".
+		if !p.restarting.Load() {
+			p.deregister()
+		}
 		sc, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		return srv.Shutdown(sc)
@@ -648,7 +670,7 @@ func (p *Plugin) register(ctx context.Context, baseURL string) error {
 // (404 — e.g. Core restarted and lost its in-memory registry) or is unreachable
 // for a while, the plugin re-registers so it self-heals without a restart.
 func (p *Plugin) heartbeat(ctx context.Context, baseURL string) {
-	t := time.NewTicker(15 * time.Second)
+	t := time.NewTicker(p.heartbeatEvery)
 	defer t.Stop()
 	missed := 0
 	for {
@@ -656,10 +678,11 @@ func (p *Plugin) heartbeat(ctx context.Context, baseURL string) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			status, err := p.sendHeartbeat(ctx)
+			status, reply, err := p.sendHeartbeat(ctx)
 			switch {
 			case err == nil && status == http.StatusOK:
 				missed = 0
+				p.handleReply(ctx, reply)
 			case status == http.StatusNotFound || status == http.StatusUnauthorized:
 				// Core forgot us (restart) — re-register immediately.
 				log.Printf("[plugin] %s heartbeat rejected (%d), re-registering", p.cfg.Name, status)
@@ -678,16 +701,30 @@ func (p *Plugin) heartbeat(ctx context.Context, baseURL string) {
 	}
 }
 
-func (p *Plugin) sendHeartbeat(ctx context.Context) (int, error) {
-	body, _ := json.Marshal(map[string]string{"plugin_id": p.pluginID, "plugin_token": p.pluginToken})
+func (p *Plugin) sendHeartbeat(ctx context.Context) (int, heartbeatReply, error) {
+	msg := map[string]any{"plugin_id": p.pluginID, "plugin_token": p.pluginToken}
+	if p.db != nil {
+		source, version := p.db.DBState()
+		msg["db_source"] = source
+		if source == DBSourceCore {
+			msg["db_version"] = version
+		}
+	}
+	body, _ := json.Marshal(msg)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, p.cfg.CoreURL+"/_core/heartbeat", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, heartbeatReply{}, err
 	}
-	resp.Body.Close()
-	return resp.StatusCode, nil
+	defer resp.Body.Close()
+	var reply heartbeatReply
+	if resp.StatusCode == http.StatusOK {
+		// An unreadable body is an older Core's plain acknowledgement or
+		// noise; either way there is nothing to act on.
+		_ = json.NewDecoder(resp.Body).Decode(&reply)
+	}
+	return resp.StatusCode, reply, nil
 }
 
 // reregister re-runs registration (blocking with backoff) to get a fresh

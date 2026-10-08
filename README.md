@@ -56,6 +56,8 @@ rather than replanted with their commits.
 | `DeclarePermissions`, `DeclareRoles`, `DeclareFeatures` | Your RBAC and module vocabulary, offered to Identity |
 | `TenantID`, `SchemaName`, `BranchID`, `UserID`, `Roles`, `Permissions`, `HasPermission` | The trusted headers, read rather than parsed at each call site |
 | `RequirePermission`, feature guards | Enforcement helpers |
+| `pgdb.Open`, `WithTenant`, `InTx` | A Postgres pool configured from Core's dashboard or `DATABASE_URL`, reloaded in place when the dashboard changes it (separate package — see below) |
+| `Restarting` | Whether `Run` returned because Core asked for a restart |
 
 ## Two things worth reading before you use it
 
@@ -66,6 +68,51 @@ reach. Set your `search_path` from it; never build the name yourself.
 **Money is an integer in the smallest currency unit.** `amount_poisha BIGINT`.
 Not a float, not `NUMERIC`. See the plugin guide's Money section for why this is
 a platform rule rather than a preference.
+
+## Database: `pgdb`
+
+```go
+p := plugin.New(cfg)
+db, err := pgdb.Open(ctx, p) // before p.Run
+if err != nil {
+    log.Fatal(err)
+}
+defer db.Close()
+
+err = db.WithTenant(ctx, plugin.SchemaName(c), func(tx *sql.Tx) error {
+    _, err := tx.ExecContext(ctx, `INSERT INTO notes (body) VALUES ($1)`, body)
+    return err
+})
+```
+
+Where it connects:
+
+- **`DATABASE_URL` set** — that, with pool sizes from `DB_MAX_OPEN_CONNS`,
+  `DB_MAX_IDLE_CONNS`, `DB_CONN_MAX_LIFETIME` and `DB_CONN_MAX_IDLE_TIME`.
+  The dashboard shows the plugin as configured by its environment and cannot
+  change it.
+- **Otherwise** — the connection set for this plugin in Core's gateway
+  dashboard. `Open` waits, retrying, until Core has one and it answers.
+
+With config from Core, a change saved in the dashboard reaches the plugin on
+its next heartbeat: `pgdb` opens the new pool, pings it, switches, and closes
+the old one a minute later. If the new one does not connect it keeps the old
+one and logs why, so a mistyped DSN does not take a running plugin down.
+
+A restart sent from the dashboard makes `Run` return nil; return from `main`
+and your supervisor (`restart: unless-stopped`) starts a fresh process. The
+plugin stays registered on the way out and Core answers `503` until it is back.
+
+Options:
+
+- `pgdb.BeforeTx(fn)` — run something at the start of every transaction, such
+  as `SELECT set_config('TimeZone', $1, true)`.
+- `pgdb.WithoutHotReload()` — for a pool handed to something that keeps it, an
+  ORM client built once. A reload from the dashboard then restarts the plugin
+  instead, and a saved change waits for that.
+
+Use `db.SQL()` for anything outside a transaction, per call — after a reload
+the `*sql.DB` you held is the old pool.
 
 ## Versioning
 
