@@ -74,13 +74,24 @@ func WithoutHotReload() Option {
 	return func(o *options) { o.noHotReload = true }
 }
 
+// Control is the part of a plugin runtime pgdb needs: asking Core for the
+// config, and joining the heartbeat so Core's version and commands reach the
+// pool. *plugin.Plugin implements it. A plugin with a runtime of its own can
+// implement the same two methods — the protocol is in PLUGIN_GUIDE.md — and
+// use this pool unchanged.
+type Control interface {
+	FetchDBConfig(ctx context.Context) (plugin.DBConfig, error)
+	AttachDB(plugin.DBHook)
+}
+
 // DB is the plugin's pool.
 type DB struct {
-	p      *plugin.Plugin
+	p      Control
 	opts   options
 	source string // plugin.DBSourceCore or plugin.DBSourceEnv
 
 	cur     atomic.Pointer[sql.DB]
+	dsn     atomic.Pointer[string]
 	version atomic.Int64
 	reload  sync.Mutex
 }
@@ -96,7 +107,7 @@ type DB struct {
 // pool that answers a ping, or ctx ends. With config from Core, every attempt
 // fetches it again, so a DSN fixed in the dashboard while this waits is the
 // one the next attempt uses.
-func Open(ctx context.Context, p *plugin.Plugin, opts ...Option) (*DB, error) {
+func Open(ctx context.Context, p Control, opts ...Option) (*DB, error) {
 	o := options{getenv: os.Getenv, maxBackoff: 30 * time.Second}
 	for _, opt := range opts {
 		opt(&o)
@@ -119,6 +130,7 @@ func Open(ctx context.Context, p *plugin.Plugin, opts ...Option) (*DB, error) {
 			var pool *sql.DB
 			if pool, err = connect(ctx, cfg); err == nil {
 				db.cur.Store(pool)
+				db.dsn.Store(&cfg.DSN)
 				db.version.Store(cfg.Version)
 				p.AttachDB(db)
 				log.Printf("[pgdb] connected (%s, max %d open, %d idle)", db.describe(), cfg.MaxOpen, cfg.MaxIdle)
@@ -219,6 +231,12 @@ func (db *DB) describe() string {
 // on it to finish.
 func (db *DB) SQL() *sql.DB { return db.cur.Load() }
 
+// DSN is the connection string the current pool was opened with, for the few
+// things that cannot go through a *sql.DB: pg_dump, or a connector that sets
+// session state on each new connection. It holds a password — never log it.
+// Like SQL, read it per use; after a reload it is the new one.
+func (db *DB) DSN() string { return *db.dsn.Load() }
+
 // DBState implements plugin.DBHook.
 func (db *DB) DBState() (string, int64) {
 	if db.source == plugin.DBSourceEnv {
@@ -250,6 +268,7 @@ func (db *DB) Reload(ctx context.Context) error {
 		return fmt.Errorf("pgdb: new pool (version %d) does not connect, keeping version %d: %w", cfg.Version, db.version.Load(), err)
 	}
 	old := db.cur.Swap(pool)
+	db.dsn.Store(&cfg.DSN)
 	db.version.Store(cfg.Version)
 	if old != nil {
 		time.AfterFunc(oldPoolGrace, func() { old.Close() })

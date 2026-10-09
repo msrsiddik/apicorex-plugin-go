@@ -169,6 +169,9 @@ func TestReloadSwapsAndKeepsOldPoolOnFailure(t *testing.T) {
 	if err := db.Reload(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	if db.DSN() != dsn {
+		t.Errorf("DSN() does not report the pool's connection string")
+	}
 	if _, v := db.DBState(); v != 2 || db.SQL() == first || db.SQL().Stats().MaxOpenConnections != 5 {
 		t.Fatalf("not swapped: version %d, max open %d", v, db.SQL().Stats().MaxOpenConnections)
 	}
@@ -184,7 +187,7 @@ func TestReloadSwapsAndKeepsOldPoolOnFailure(t *testing.T) {
 	if err := db.Reload(context.Background()); err == nil {
 		t.Fatal("reload with a bad DSN succeeded")
 	}
-	if _, v := db.DBState(); v != 2 || db.SQL() != current {
+	if _, v := db.DBState(); v != 2 || db.SQL() != current || db.DSN() != dsn {
 		t.Fatalf("a failed reload changed the pool (version %d)", v)
 	}
 	if err := db.SQL().Ping(); err != nil {

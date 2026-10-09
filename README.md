@@ -112,7 +112,8 @@ Options:
   instead, and a saved change waits for that.
 
 Use `db.SQL()` for anything outside a transaction, per call — after a reload
-the `*sql.DB` you held is the old pool.
+the `*sql.DB` you held is the old pool. `db.DSN()` is the connection string
+itself, for what cannot use a pool (`pg_dump`); it holds the password.
 
 ## Versioning
 
