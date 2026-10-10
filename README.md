@@ -58,6 +58,7 @@ rather than replanted with their commits.
 | `RequirePermission`, feature guards | Enforcement helpers |
 | `pgdb.Open`, `WithTenant`, `InTx` | A Postgres pool configured from Core's dashboard or `DATABASE_URL`, reloaded in place when the dashboard changes it (separate package — see below) |
 | `Restarting` | Whether `Run` returned because Core asked for a restart |
+| `DeclareSettings`, `LoadSettings`, `SettingValue` / `SettingInt` / `SettingBool` / `SettingDuration` | Settings set from Core's dashboard, the environment still winning |
 
 ## Two things worth reading before you use it
 
@@ -114,6 +115,25 @@ Options:
 Use `db.SQL()` for anything outside a transaction, per call — after a reload
 the `*sql.DB` you held is the old pool. `db.DSN()` is the connection string
 itself, for what cannot use a pool (`pg_dump`); it holds the password.
+
+## Settings from the dashboard
+
+```go
+p.DeclareSettings(
+    plugin.Setting{Key: "PDF_MAX_CONCURRENT", Type: plugin.SettingInt, Default: "3",
+        Description: "Documents rendering at once"},
+)
+if err := p.LoadSettings(ctx); err != nil { // before reading any, beside pgdb.Open
+    log.Fatal(err)
+}
+n := p.SettingInt("PDF_MAX_CONCURRENT")
+```
+
+Each declared setting appears on Core's dashboard as a typed form field. A
+non-empty environment variable of the same name still wins, then the
+dashboard's value, then the default. Values load once at startup; a change
+on the dashboard applies when the plugin is restarted from there. Settings
+declared `Secret` keep coming from the environment.
 
 ## Versioning
 

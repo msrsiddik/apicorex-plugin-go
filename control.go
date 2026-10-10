@@ -120,8 +120,9 @@ func (p *Plugin) Restarting() bool { return p.restarting.Load() }
 // heartbeatReply is Core's answer to a heartbeat. An older Core sends only
 // acknowledged, which leaves both of these zero: nothing to do.
 type heartbeatReply struct {
-	ConfigVersion int64 `json:"config_version"`
-	Command       *struct {
+	ConfigVersion   int64 `json:"config_version"`
+	SettingsVersion int64 `json:"settings_version"`
+	Command         *struct {
 		ID   int64  `json:"id"`
 		Kind string `json:"kind"`
 	} `json:"command"`
@@ -136,6 +137,7 @@ const reloadTimeout = 20 * time.Second
 // reloads never overlap and a slow one delays the next heartbeat rather than
 // racing it.
 func (p *Plugin) handleReply(ctx context.Context, r heartbeatReply) {
+	p.noticeSettingsVersion(r.SettingsVersion)
 	if r.Command != nil {
 		p.runCommand(ctx, r.Command.ID, r.Command.Kind)
 		return

@@ -261,6 +261,10 @@ type Plugin struct {
 	noticedVersion int64
 	// heartbeatEvery is 15s; tests shorten it.
 	heartbeatEvery time.Duration
+
+	// settings declared for the dashboard, and what LoadSettings fetched
+	// (settings.go).
+	settings settingsState
 }
 
 // New creates a Plugin with its real Gin engine and shadow OpenAPI router.
@@ -547,7 +551,7 @@ func (p *Plugin) buildManifest() map[string]any {
 	if domainSurfaces == nil {
 		domainSurfaces = []DomainSurface{}
 	}
-	return map[string]any{
+	m := map[string]any{
 		"name":            p.cfg.Name,
 		"version":         p.cfg.Version,
 		"plugin_type":     "internal",
@@ -561,6 +565,12 @@ func (p *Plugin) buildManifest() map[string]any {
 		"features":        declaredFeatures,
 		"openapi_spec":    json.RawMessage(specJSON),
 	}
+	// Omitted rather than empty when nothing is declared, so a plugin with no
+	// settings sends the manifest it always did.
+	if decl := p.DeclaredSettings(); len(decl) > 0 {
+		m["settings"] = decl
+	}
+	return m
 }
 
 // Run starts the HTTP server, registers with Core, runs heartbeat, blocks on ctx.
@@ -709,6 +719,9 @@ func (p *Plugin) sendHeartbeat(ctx context.Context) (int, heartbeatReply, error)
 		if source == DBSourceCore {
 			msg["db_version"] = version
 		}
+	}
+	for k, v := range p.settingsReport() {
+		msg[k] = v
 	}
 	body, _ := json.Marshal(msg)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, p.cfg.CoreURL+"/_core/heartbeat", bytes.NewReader(body))
