@@ -33,9 +33,14 @@ type Setting struct {
 	Default     string   `json:"default,omitempty"`
 	Description string   `json:"description,omitempty"`
 	Enum        []string `json:"enum,omitempty"`
-	// Secret settings are shown on the dashboard but not taken there yet;
-	// they keep coming from the environment.
+	// Secret settings are sealed in Core and sent only when the plugin
+	// authenticates with its own key (CORE_API_KEY); with the shared key Core
+	// withholds them and they come from the environment as before.
 	Secret bool `json:"secret,omitempty"`
+	// SetOnce marks a value data depends on — an encryption or signing key.
+	// The dashboard asks for an explicit confirmation before replacing or
+	// clearing one that is set.
+	SetOnce bool `json:"set_once,omitempty"`
 }
 
 // Setting types, as Core validates them.
@@ -87,13 +92,19 @@ func (p *Plugin) DeclaredSettings() []Setting {
 func (p *Plugin) LoadSettings(ctx context.Context) error {
 	backoff := time.Second
 	for attempt := 1; ; attempt++ {
-		values, version, err := p.fetchSettings(ctx)
+		values, version, withheld, err := p.fetchSettings(ctx)
 		switch {
 		case err == nil:
 			p.settings.mu.Lock()
 			p.settings.values, p.settings.version, p.settings.loaded = values, version, true
 			p.settings.mu.Unlock()
 			log.Printf("[plugin] %s settings loaded (version %d, %d set on the dashboard)", p.cfg.Name, version, len(values))
+			if withheld > 0 {
+				// Not an error — the environment still supplies them — but
+				// the dashboard's values are not in effect, and only a key of
+				// this plugin's own fixes that.
+				log.Printf("[plugin] %s: Core withheld %d secret setting(s) because this plugin uses the shared key; give it its own (CORE_API_KEY)", p.cfg.Name, withheld)
+			}
 			return nil
 		case errors.Is(err, errSettingsUnsupported):
 			log.Printf("[plugin] %s: Core has no settings endpoint; using the environment and defaults", p.cfg.Name)
@@ -120,38 +131,39 @@ var (
 	errSettingsRefused     = errors.New("core refused the settings request")
 )
 
-func (p *Plugin) fetchSettings(ctx context.Context) (map[string]string, int64, error) {
+func (p *Plugin) fetchSettings(ctx context.Context) (map[string]string, int64, int, error) {
 	body, _ := json.Marshal(map[string]string{"api_key": p.cfg.APIKey, "plugin": p.cfg.Name})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.cfg.CoreURL+"/_core/config/settings", bytes.NewReader(body))
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 	defer resp.Body.Close()
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
-		return nil, 0, errSettingsUnsupported
+		return nil, 0, 0, errSettingsUnsupported
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusBadRequest:
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return nil, 0, fmt.Errorf("%w (%d): %s", errSettingsRefused, resp.StatusCode, strings.TrimSpace(string(b)))
+		return nil, 0, 0, fmt.Errorf("%w (%d): %s", errSettingsRefused, resp.StatusCode, strings.TrimSpace(string(b)))
 	case resp.StatusCode != http.StatusOK:
-		return nil, 0, fmt.Errorf("core answered %d", resp.StatusCode)
+		return nil, 0, 0, fmt.Errorf("core answered %d", resp.StatusCode)
 	}
 	var r struct {
-		Values  map[string]string `json:"values"`
-		Version int64             `json:"version"`
+		Values   map[string]string `json:"values"`
+		Version  int64             `json:"version"`
+		Withheld int               `json:"secrets_withheld"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
-		return nil, 0, fmt.Errorf("decode settings: %w", err)
+		return nil, 0, 0, fmt.Errorf("decode settings: %w", err)
 	}
 	if r.Values == nil {
 		r.Values = map[string]string{}
 	}
-	return r.Values, r.Version, nil
+	return r.Values, r.Version, r.Withheld, nil
 }
 
 func (p *Plugin) env(key string) string {
@@ -174,7 +186,9 @@ func (p *Plugin) SettingValue(key string) string {
 		if d.Key != key {
 			continue
 		}
-		if v, ok := p.settings.values[key]; ok && v != "" && !d.Secret {
+		// A secret is in values only if Core sent it, which it does only to
+		// this plugin's own key.
+		if v, ok := p.settings.values[key]; ok && v != "" {
 			return v
 		}
 		return d.Default

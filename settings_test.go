@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -53,9 +54,10 @@ func TestSettingPrecedence(t *testing.T) {
 	if p.SettingBool("PUSH_ON") {
 		t.Error("bool default")
 	}
-	// A secret is never taken from Core, even if Core sent one.
-	if got := p.SettingValue("PAYMENT_CRED_KEY"); got != "" {
-		t.Errorf("secret came from Core: %q", got)
+	// A secret Core sent is used: Core sends secrets only to a plugin's own
+	// key, so that it arrived is the check.
+	if got := p.SettingValue("PAYMENT_CRED_KEY"); got != "from-core" {
+		t.Errorf("secret from Core: %q", got)
 	}
 }
 
@@ -134,5 +136,25 @@ func TestNoSettingsDeclaredSendsTheOldManifest(t *testing.T) {
 	}
 	if p.settingsReport() != nil {
 		t.Error("heartbeat reports settings for a plugin with none")
+	}
+}
+
+func TestWithheldSecretsFallToTheEnvironment(t *testing.T) {
+	core := settingsCore(t, http.StatusOK, `{"values":{"PDF_MAX_CONCURRENT":"5"},"version":3,"secrets_withheld":1}`)
+	p := settingsPlugin(core.URL, map[string]string{"PAYMENT_CRED_KEY": "from-env"})
+	if err := p.LoadSettings(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.SettingValue("PAYMENT_CRED_KEY"); got != "from-env" {
+		t.Errorf("withheld secret: %q", got)
+	}
+}
+
+func TestSetOnceInManifest(t *testing.T) {
+	p := New(Config{Name: "x"})
+	p.DeclareSettings(Setting{Key: "PAYMENT_CRED_KEY", Secret: true, SetOnce: true})
+	b, _ := json.Marshal(p.buildManifest()["settings"])
+	if !strings.Contains(string(b), `"set_once":true`) || !strings.Contains(string(b), `"secret":true`) {
+		t.Fatalf("%s", b)
 	}
 }

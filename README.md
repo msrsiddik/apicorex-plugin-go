@@ -133,7 +133,9 @@ Each declared setting appears on Core's dashboard as a typed form field. A
 non-empty environment variable of the same name still wins, then the
 dashboard's value, then the default. Values load once at startup; a change
 on the dashboard applies when the plugin is restarted from there. Settings
-declared `Secret` keep coming from the environment.
+declared `Secret` are sealed in Core and reach the plugin only when it
+presents its own key (`CORE_API_KEY`); `SetOnce` marks an encryption or
+signing key the dashboard will not replace without a confirmation.
 
 ## Versioning
 
