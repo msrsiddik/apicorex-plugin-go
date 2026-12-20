@@ -29,6 +29,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -265,6 +266,15 @@ type Plugin struct {
 	// settings declared for the dashboard, and what LoadSettings fetched
 	// (settings.go).
 	settings settingsState
+
+	// Core's header-signing keys and what verification has seen
+	// (headersig.go), made on first use.
+	sigOnce sync.Once
+	sigs    *sigState
+
+	// Who may call internal routes, and who has (internal_auth.go).
+	internalOnce sync.Once
+	internals    *internalState
 }
 
 // New creates a Plugin with its real Gin engine and shadow OpenAPI router.
@@ -295,6 +305,10 @@ func New(cfg Config) *Plugin {
 	)
 	return &Plugin{cfg: cfg, engine: engine, spec: spec, public: map[string]bool{}, perms: map[string]string{}, heartbeatEvery: 15 * time.Second}
 }
+
+// Handler is the plugin's HTTP handler, every route included — for tests
+// that drive the real routes without starting a server.
+func (p *Plugin) Handler() http.Handler { return p.engine }
 
 // Public marks a path as not requiring JWT auth.
 func (p *Plugin) Public(path string) { p.public[path] = true }
@@ -429,7 +443,7 @@ func (p *Plugin) Internal(method, path string, h gin.HandlerFunc) {
 // entry leaves Core with no route for any of those — they hit the gateway's
 // generic unmatched-route response instead of ever reaching the plugin.
 func (p *Plugin) Static(prefix string, h gin.HandlerFunc) {
-	p.engine.Any(prefix+"/*filepath", h)
+	p.engine.Any(prefix+"/*filepath", p.verifyCore, h)
 	corePattern := prefix + "/*"
 	p.routes = append(p.routes, route{Method: "*", Path: corePattern})
 	p.public[corePattern] = true
@@ -447,7 +461,9 @@ func (p *Plugin) Handle(method, path string, chain []gin.HandlerFunc, docs ...op
 	if len(chain) == 0 {
 		panic("plugin: route " + method + " " + path + " has no handler")
 	}
-	p.engine.Handle(method, path, chain...)
+	// Core's signature is checked before anything else on the route, the
+	// portal lane's own middleware included.
+	p.engine.Handle(method, path, append([]gin.HandlerFunc{p.verifyCore}, chain...)...)
 	p.routes = append(p.routes, route{Method: method, Path: path})
 	sr := p.spec.Handle(method, path, func(*gin.Context) {})
 	if len(docs) > 0 {
@@ -640,8 +656,10 @@ func (p *Plugin) register(ctx context.Context, baseURL string) error {
 		resp, err := http.DefaultClient.Do(req)
 		if err == nil && resp.StatusCode == http.StatusOK {
 			var rr struct {
-				PluginID    string `json:"plugin_id"`
-				PluginToken string `json:"plugin_token"`
+				PluginID      string     `json:"plugin_id"`
+				PluginToken   string     `json:"plugin_token"`
+				HeaderSigning *sigAdvert `json:"header_signing"`
+				AcceptShared  *bool      `json:"accept_shared_key"`
 			}
 			err = json.NewDecoder(resp.Body).Decode(&rr)
 			resp.Body.Close()
@@ -650,6 +668,8 @@ func (p *Plugin) register(ctx context.Context, baseURL string) error {
 			}
 			p.pluginID = rr.PluginID
 			p.pluginToken = rr.PluginToken
+			p.noticeSigning(rr.HeaderSigning)
+			p.noticeAcceptShared(rr.AcceptShared)
 			return nil
 		}
 		// log occasionally so a stuck plugin is visible without spamming
@@ -721,6 +741,12 @@ func (p *Plugin) sendHeartbeat(ctx context.Context) (int, heartbeatReply, error)
 		}
 	}
 	for k, v := range p.settingsReport() {
+		msg[k] = v
+	}
+	for k, v := range p.signingReport() {
+		msg[k] = v
+	}
+	for k, v := range p.internalReport() {
 		msg[k] = v
 	}
 	body, _ := json.Marshal(msg)

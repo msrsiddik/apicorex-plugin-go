@@ -137,6 +137,28 @@ declared `Secret` are sealed in Core and reach the plugin only when it
 presents its own key (`CORE_API_KEY`); `SetOnce` marks an encryption or
 signing key the dashboard will not replace without a confirmation.
 
+## Core's signed headers
+
+Core signs the `X-ApiCoreX-*` headers it injects, and sends its public keys and
+a mode (`report` or `enforce`) on register and every heartbeat. Every route you
+add with `Handle`/`GET`/…/`Static` checks the signature before your handlers
+run; `Internal` routes do not (Core never proxies them). In `report` mode a bad
+signature is counted and logged and the request is served; in `enforce` it gets
+a `401`. The counts go back to Core on the heartbeat, where the dashboard shows
+them. `APICOREX_HEADER_SIGNING=enforce` in the environment enforces whatever
+Core asks; nothing makes a plugin looser than Core. `SigningMode()` reports the
+mode in effect. The format is in Core's `PLUGIN_GUIDE.md` ("Signed headers").
+
+## Internal routes with named callers
+
+`InternalFrom(method, path, callers, handler)` registers a route Core never
+proxies and checks the caller before the handler runs: `"core"` (Core's
+signature, body included), a plugin's name (its `X-Plugin-Key` in this
+plugin's `PLUGIN_KEYS` — declare `CallerKeysSetting()`), or `"*"` for any plugin
+with a key. `Caller(c)` says who it was. The shared `PLUGIN_API_KEY` is still
+accepted while Core's dashboard accepts it, and counted; the counts go to Core
+on the heartbeat. `APICOREX_ACCEPT_SHARED_KEY=false` refuses it regardless.
+
 ## Versioning
 
 Pre-1.0. The shell and navigation contract are expected to change, and this
