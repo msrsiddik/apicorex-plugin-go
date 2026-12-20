@@ -151,6 +151,7 @@ func (p *Plugin) verifyCore(c *gin.Context) {
 	err := p.verifyRequest(c.Request, time.Now())
 	if err == nil {
 		s.verified.Add(1)
+		c.Set(coreVerifiedKey, true)
 		c.Next()
 		return
 	}
@@ -170,6 +171,10 @@ func (p *Plugin) verifyCore(c *gin.Context) {
 }
 
 var errNoSigningKeys = errors.New("no signing keys from Core yet")
+
+// coreVerifiedKey marks a request whose Core signature checked out, so its
+// X-ApiCoreX-* headers are Core's.
+const coreVerifiedKey = "apicorex.core_verified"
 
 // verifyRequest checks r's signature, and on success removes any
 // X-ApiCoreX-* header the signature does not cover — one added after Core

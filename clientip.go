@@ -3,6 +3,7 @@ package plugin
 import (
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -64,6 +65,14 @@ import (
 func ClientIP(c *gin.Context) string {
 	if c == nil || c.Request == nil {
 		return ""
+	}
+	// Core read it already, knowing how many proxies stand in front of it,
+	// and signed it: on a request whose signature checked out that is the
+	// answer, with no arithmetic here to get wrong.
+	if c.GetBool(coreVerifiedKey) {
+		if ip := parseIP(c.GetHeader(HeaderClientIP)); ip != "" {
+			return ip
+		}
 	}
 	peer := peerIP(c.Request)
 	forwarded := forwardedChain(c.Request)
@@ -132,4 +141,40 @@ func withTrustedHops(n int) gin.HandlerFunc {
 		}
 		c.Next()
 	}
+}
+
+// HeaderClientIP and HeaderClientASN are the caller's address and its network
+// (autonomous system number), as Core read them, sent under Core's signature.
+const (
+	HeaderClientIP  = "X-ApiCoreX-Client-IP"
+	HeaderClientASN = "X-ApiCoreX-Client-ASN"
+)
+
+// ClientASN is the network announcing the caller's address, from Core's
+// signed header; 0 when Core sent none (no ASN data, an address in no
+// network) or the request's signature was not checked.
+//
+// For a lane that needs a limit across many addresses — an SMS code to
+// whoever asks — never for ordinary traffic: one mobile operator's ASN is
+// millions of people.
+func ClientASN(c *gin.Context) uint32 {
+	if c == nil || !c.GetBool(coreVerifiedKey) {
+		return 0
+	}
+	n, err := strconv.ParseUint(c.GetHeader(HeaderClientASN), 10, 32)
+	if err != nil {
+		return 0
+	}
+	return uint32(n)
+}
+
+func parseIP(s string) string {
+	ip := net.ParseIP(strings.TrimSpace(s))
+	if ip == nil {
+		return ""
+	}
+	if v4 := ip.To4(); v4 != nil {
+		return v4.String()
+	}
+	return ip.String()
 }

@@ -116,6 +116,16 @@ Use `db.SQL()` for anything outside a transaction, per call — after a reload
 the `*sql.DB` you held is the old pool. `db.DSN()` is the connection string
 itself, for what cannot use a pool (`pg_dump`); it holds the password.
 
+## The caller's address and network
+
+`plugin.ClientIP(c)` is the caller's address — on a request whose Core
+signature checked out, Core's signed `X-ApiCoreX-Client-IP` (Core knows how
+many proxies stand in front of it); otherwise read from the right of
+`X-Forwarded-For` (`Config.ExtraTrustedProxies`). Never `c.ClientIP()`.
+`plugin.ClientASN(c)` is the network announcing it (0 when unknown), for a
+lane that must limit across many addresses — an SMS sent to whoever asks —
+and never for ordinary traffic: one mobile operator is one ASN.
+
 ## Attempt limits: `ratelimit`
 
 Sliding-window limits counted in Postgres, so they hold across restarts and

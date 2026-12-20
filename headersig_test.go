@@ -295,3 +295,40 @@ func TestMiddlewareOnRoutes(t *testing.T) {
 }
 
 func plugUser(c *gin.Context) string { return UserID(c) }
+
+// On a request Core signed, the caller's address and network are Core's
+// headers; unsigned (or in a plugin Core has not asked to verify), a
+// Client-IP header is anybody's and is ignored.
+func TestClientIPAndASNFromCoresSignedHeaders(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	priv := vectorKey()
+	p := sigPlugin(nil)
+	p.noticeSigning(advertFor("enforce", priv))
+	var ip string
+	var asn uint32
+	p.GET("/who", func(c *gin.Context) { ip, asn = ClientIP(c), ClientASN(c); c.Status(http.StatusOK) })
+
+	r := httptest.NewRequest(http.MethodGet, "/who", nil)
+	r.RemoteAddr = "172.17.0.1:1"
+	r.Header.Set("X-Forwarded-For", "6.6.6.6, 172.18.0.5")
+	r.Header.Set(HeaderClientIP, "37.111.200.9")
+	r.Header.Set(HeaderClientASN, "24389")
+	coreSign(t, priv, r, "schoolyze", time.Now())
+	w := httptest.NewRecorder()
+	p.engine.ServeHTTP(w, r)
+	if w.Code != http.StatusOK || ip != "37.111.200.9" || asn != 24389 {
+		t.Fatalf("signed: %d ip %q asn %d", w.Code, ip, asn)
+	}
+
+	off := sigPlugin(nil)
+	off.GET("/who", func(c *gin.Context) { ip, asn = ClientIP(c), ClientASN(c); c.Status(http.StatusOK) })
+	r = httptest.NewRequest(http.MethodGet, "/who", nil)
+	r.RemoteAddr = "172.17.0.1:1"
+	r.Header.Set("X-Forwarded-For", "172.18.0.5")
+	r.Header.Set(HeaderClientIP, "1.2.3.4")
+	r.Header.Set(HeaderClientASN, "13335")
+	off.engine.ServeHTTP(httptest.NewRecorder(), r)
+	if ip != "172.18.0.5" || asn != 0 {
+		t.Fatalf("unverified: ip %q asn %d — the caller's headers were believed", ip, asn)
+	}
+}
