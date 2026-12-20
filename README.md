@@ -116,6 +116,22 @@ Use `db.SQL()` for anything outside a transaction, per call — after a reload
 the `*sql.DB` you held is the old pool. `db.DSN()` is the connection string
 itself, for what cannot use a pool (`pg_dump`); it holds the password.
 
+## Attempt limits: `ratelimit`
+
+Sliding-window limits counted in Postgres, so they hold across restarts and
+replicas. A limit is (lane, key, max, window); keys are stored hashed.
+`Take` records the attempt before the work is done — parallel attempts queue
+on a per-key advisory lock instead of all slipping through — and refuses with
+a `*ratelimit.LimitedError` (with `RetryAfter`) when any limit is full.
+`Ticket.Release` gives a successful attempt back, `Reset` clears a key,
+`SweepEvery` deletes expired hits.
+
+```go
+l, _ := ratelimit.New(db, "public.myplugin_rate_hits")
+_ = l.Migrate(ctx)
+t, err := l.Take(ctx, ratelimit.Limit{Lane: "otp_send", Key: phone, Max: 5, Window: time.Hour})
+```
+
 ## Settings from the dashboard
 
 ```go
