@@ -163,3 +163,15 @@ on the heartbeat. `APICOREX_ACCEPT_SHARED_KEY=false` refuses it regardless.
 
 Pre-1.0. The shell and navigation contract are expected to change, and this
 module will change with them.
+
+### The CSP nonce
+
+Core sends a nonce-based Content-Security-Policy (starting report-only) and
+the request's nonce in `X-ApiCoreX-CSP-Nonce`. `plugin.CSPNonce(c)` returns it;
+put it on every `<script>` the page writes. With templ, once per render:
+`templ.WithNonce(ctx, plugin.CSPNonce(c))`, then `nonce={ templ.GetNonce(ctx) }`
+on each script. Inline handlers (`onclick="…"`) never run under the policy —
+attach them from a script. A ready-made page (a statically exported Next.js or
+Vite app) goes out through `plugin.AddCSPNonce(html, plugin.CSPNonce(c))`,
+which puts the nonce on each of its `<script>` tags. See Core's
+PLUGIN_GUIDE.md, "Browser security headers".
