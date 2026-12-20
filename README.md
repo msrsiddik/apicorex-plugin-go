@@ -201,3 +201,21 @@ attach them from a script. A ready-made page (a statically exported Next.js or
 Vite app) goes out through `plugin.AddCSPNonce(html, plugin.CSPNonce(c))`,
 which puts the nonce on each of its `<script>` tags. See Core's
 PLUGIN_GUIDE.md, "Browser security headers".
+
+## Sealing stored secrets (`envelope`)
+
+`envelope` seals secrets a service keeps in its own database: a fresh data key
+per value, the data key wrapped by a master key the database never holds (a
+secret setting, sealed by Core). Every value is sealed for its place — pass the
+table, tenant, row and field as the context — so a copy moved to another row
+does not open.
+
+```go
+keys, err := envelope.FromSettings(p.SettingValue("SECRETS_MASTER_KEY"), p.SettingValue("SECRETS_MASTER_KEY_PREVIOUS"))
+sealed, err := keys.Seal([]byte(secret), "myplugin:table:"+rowID+":field")
+plain, err := keys.Open(sealed, "myplugin:table:"+rowID+":field")
+```
+
+Rotation: put the old key in `SECRETS_MASTER_KEY_PREVIOUS`, the new one in
+`SECRETS_MASTER_KEY`, restart, and `Rewrap` stored values (only the wrapped data
+key changes); then clear the previous key. `envelope.GenerateKey` makes a key.
