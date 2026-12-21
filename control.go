@@ -139,7 +139,7 @@ const reloadTimeout = 20 * time.Second
 // reloads never overlap and a slow one delays the next heartbeat rather than
 // racing it.
 func (p *Plugin) handleReply(ctx context.Context, r heartbeatReply) {
-	p.noticeSettingsVersion(r.SettingsVersion)
+	p.refreshSettings(ctx, r.SettingsVersion)
 	p.noticeSigning(r.HeaderSigning)
 	p.noticeAcceptShared(r.AcceptShared)
 	if r.Command != nil {

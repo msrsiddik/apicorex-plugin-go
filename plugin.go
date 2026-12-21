@@ -262,6 +262,8 @@ type Plugin struct {
 	noticedVersion int64
 	// heartbeatEvery is 15s; tests shorten it.
 	heartbeatEvery time.Duration
+	// switches is the kill switches as last fetched (switches.go).
+	switches switchesState
 
 	// settings declared for the dashboard, and what LoadSettings fetched
 	// (settings.go).

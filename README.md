@@ -157,11 +157,33 @@ n := p.SettingInt("PDF_MAX_CONCURRENT")
 
 Each declared setting appears on Core's dashboard as a typed form field. A
 non-empty environment variable of the same name still wins, then the
-dashboard's value, then the default. Values load once at startup; a change
-on the dashboard applies when the plugin is restarted from there. Settings
+dashboard's value, then the default. Values load at startup and are fetched
+again when the heartbeat reports a new version: a setting declared `Live`
+(read where it is used, or kept current with `OnSettingsChanged`) applies at
+once; any other change applies when the plugin is restarted from the
+dashboard. `Min`/`Max` (int, duration) and `Allowed` (string) bound a value —
+Core refuses a dashboard value outside them and the getters clamp an
+environment value, with a log line. `Risk: SettingRiskSecurity` with `Safer`
+makes a change the unsafe way wait for a second admin on the dashboard. Settings
 declared `Secret` are sealed in Core and reach the plugin only when it
 presents its own key (`CORE_API_KEY`); `SetOnce` marks an encryption or
 signing key the dashboard will not replace without a confirmation.
+
+## Kill switches
+
+```go
+go p.FollowSwitches(ctx, plugin.SwitchesConfig{
+    IdentityURL: p.SettingValue("IDENTITY_URL"), Key: pluginKey,
+    Enforces: []string{"payments"},
+})
+r.POST("/pay", p.PauseGate("payments"), pay) // 503 {"code":"paused"} while paused
+```
+
+Follows Identity's kill switches by long-poll (a change arrives within about a
+second). `SwitchPaused(key)` and `Switch(key)` read the last known state; before
+the first answer nothing is paused, and while Identity is unreachable the last
+state holds. Name in `Enforces` exactly the switches you act on — the console
+shows the others as not enforced.
 
 ## Core's signed headers
 

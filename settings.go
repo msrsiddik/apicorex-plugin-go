@@ -41,7 +41,43 @@ type Setting struct {
 	// The dashboard asks for an explicit confirmation before replacing or
 	// clearing one that is set.
 	SetOnce bool `json:"set_once,omitempty"`
+
+	// Min and Max bound an int or duration setting, inclusive, written like
+	// the value ("3", "5m"). Core refuses a dashboard value outside them; an
+	// environment value outside them is clamped here, with a log line. They
+	// live in the plugin's code so nobody — the owner included — sets OTP
+	// tries to 1000 from a screen.
+	Min string `json:"min,omitempty"`
+	Max string `json:"max,omitempty"`
+	// Allowed lists what a string setting may hold; each item of a
+	// comma-separated value is checked. An environment value with an item
+	// outside it falls back to the default.
+	Allowed []string `json:"allowed,omitempty"`
+	// Unit names what a number counts ("tries", "seconds"), for the dashboard.
+	Unit string `json:"unit,omitempty"`
+	// Risk SettingRiskSecurity marks a setting a change to which can weaken
+	// security: on the dashboard such a change waits for a second admin.
+	// Safer says which way is safe (SaferLower, SaferHigher; for a bool, true
+	// is higher) so only a change the other way waits; empty, every change
+	// waits.
+	Risk  string `json:"risk,omitempty"`
+	Safer string `json:"safer,omitempty"`
+
+	// Live says the plugin reads this setting where it uses it (SettingInt
+	// and friends on each use, or an OnSettingsChanged hook), so a change on
+	// the dashboard applies within a heartbeat, without a restart. A change
+	// to a setting not marked Live is fetched too, but the plugin keeps
+	// reporting its old version — the dashboard's "restart to apply" — until
+	// it restarts.
+	Live bool `json:"live,omitempty"`
 }
+
+// Setting risk and direction.
+const (
+	SettingRiskSecurity = "security"
+	SaferLower          = "lower"
+	SaferHigher         = "higher"
+)
 
 // Setting types, as Core validates them.
 const (
@@ -62,9 +98,16 @@ type settingsState struct {
 	values   map[string]string
 	version  int64
 	loaded   bool
-	noticed  int64
 	warned   map[string]bool
 	getenv   func(string) string
+	// fetched is the newest version fetched, which is ahead of version while
+	// a change waits for a restart; failed the version whose fetch last
+	// failed, so that is logged once.
+	fetched int64
+	failed  int64
+	// stale: a setting read only at startup changed since this start.
+	stale bool
+	hooks []func(changed []string)
 }
 
 // DeclareSettings adds settings to the manifest. Call before LoadSettings.
@@ -97,6 +140,7 @@ func (p *Plugin) LoadSettings(ctx context.Context) error {
 		case err == nil:
 			p.settings.mu.Lock()
 			p.settings.values, p.settings.version, p.settings.loaded = values, version, true
+			p.settings.fetched = version
 			p.settings.mu.Unlock()
 			log.Printf("[plugin] %s settings loaded (version %d, %d set on the dashboard)", p.cfg.Name, version, len(values))
 			if withheld > 0 {
@@ -178,6 +222,12 @@ func (p *Plugin) env(key string) string {
 // almost always a typo, and a silent "" would hide it.
 func (p *Plugin) SettingValue(key string) string {
 	if v := p.env(key); v != "" {
+		// The dashboard's values are checked by Core; the environment's
+		// only here.
+		if d := p.declaration(key); len(d.Allowed) > 0 && !allowedValue(d.Allowed, v) {
+			p.warnOnce(key+"!"+v, "[plugin] %s=%q is not one of %s; using %q", key, v, strings.Join(d.Allowed, ", "), d.Default)
+			return d.Default
+		}
 		return v
 	}
 	p.settings.mu.Lock()
@@ -214,6 +264,15 @@ func (p *Plugin) SettingInt(key string) int {
 		log.Printf("[plugin] %s=%q is not a whole number; using %q", key, v, d)
 		n, _ = strconv.Atoi(d)
 	}
+	decl := p.declaration(key)
+	if lo, err := strconv.Atoi(decl.Min); err == nil && n < lo {
+		p.warnOnce(key+"<"+v, "[plugin] %s=%d is below its minimum %d; using %d", key, n, lo, lo)
+		n = lo
+	}
+	if hi, err := strconv.Atoi(decl.Max); err == nil && n > hi {
+		p.warnOnce(key+">"+v, "[plugin] %s=%d is above its maximum %d; using %d", key, n, hi, hi)
+		n = hi
+	}
 	return n
 }
 
@@ -230,7 +289,43 @@ func (p *Plugin) SettingDuration(key string) time.Duration {
 		log.Printf("[plugin] %s=%q is not a duration; using %q", key, v, def)
 		d, _ = time.ParseDuration(def)
 	}
+	decl := p.declaration(key)
+	if lo, err := time.ParseDuration(decl.Min); err == nil && d < lo {
+		p.warnOnce(key+"<"+v, "[plugin] %s=%s is below its minimum %s; using %s", key, d, lo, lo)
+		d = lo
+	}
+	if hi, err := time.ParseDuration(decl.Max); err == nil && d > hi {
+		p.warnOnce(key+">"+v, "[plugin] %s=%s is above its maximum %s; using %s", key, d, hi, hi)
+		d = hi
+	}
 	return d
+}
+
+// declaration returns key's declaration (zero when undeclared).
+func (p *Plugin) declaration(key string) Setting {
+	p.settings.mu.Lock()
+	defer p.settings.mu.Unlock()
+	for _, d := range p.settings.declared {
+		if d.Key == key {
+			return d
+		}
+	}
+	return Setting{}
+}
+
+// warnOnce logs format once per id: a getter runs on every use, and one bad
+// environment value must not flood the log.
+func (p *Plugin) warnOnce(id, format string, args ...any) {
+	p.settings.mu.Lock()
+	if p.settings.warned == nil {
+		p.settings.warned = map[string]bool{}
+	}
+	seen := p.settings.warned[id]
+	p.settings.warned[id] = true
+	p.settings.mu.Unlock()
+	if !seen {
+		log.Printf(format, args...)
+	}
 }
 
 func (p *Plugin) settingDefault(key string) string {
@@ -272,14 +367,93 @@ func (p *Plugin) envLocked(key string) string {
 	return os.Getenv(key)
 }
 
-// noticeSettingsVersion logs, once per version, that settings changed on the
-// dashboard and apply at the next start.
-func (p *Plugin) noticeSettingsVersion(v int64) {
+func allowedValue(allowed []string, v string) bool {
+	for _, item := range strings.Split(v, ",") {
+		item = strings.TrimSpace(item)
+		ok := false
+		for _, a := range allowed {
+			if item == a {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// OnSettingsChanged registers fn to run after a change on the dashboard was
+// fetched, with the keys whose value changed — for a Live setting the plugin
+// keeps in a structure of its own (a rate limiter, a pool size). It runs on
+// the heartbeat goroutine: keep it quick.
+func (p *Plugin) OnSettingsChanged(fn func(changed []string)) {
 	p.settings.mu.Lock()
 	defer p.settings.mu.Unlock()
-	if !p.settings.loaded || v == 0 || v == p.settings.version || v == p.settings.noticed {
+	p.settings.hooks = append(p.settings.hooks, fn)
+}
+
+// settingsFetchTimeout bounds one refresh; the heartbeat waits for it.
+const settingsFetchTimeout = 10 * time.Second
+
+// refreshSettings fetches the settings again when Core's heartbeat reply
+// names a version newer than the one fetched. The new values are in effect
+// at once for every reader; the version reported back advances only when
+// each changed key is Live — otherwise the dashboard keeps saying "restart
+// to apply", which is still true for the keys read at startup.
+func (p *Plugin) refreshSettings(ctx context.Context, v int64) {
+	p.settings.mu.Lock()
+	skip := !p.settings.loaded || v == 0 || v == p.settings.fetched || v == p.settings.failed
+	p.settings.mu.Unlock()
+	if skip {
 		return
 	}
-	p.settings.noticed = v
-	log.Printf("[plugin] %s settings changed on the dashboard (version %d, running %d); they apply at the next start", p.cfg.Name, v, p.settings.version)
+	fctx, cancel := context.WithTimeout(ctx, settingsFetchTimeout)
+	values, version, _, err := p.fetchSettings(fctx)
+	cancel()
+	if err != nil {
+		p.settings.mu.Lock()
+		p.settings.failed = v
+		p.settings.mu.Unlock()
+		log.Printf("[plugin] %s settings changed on the dashboard (version %d) but fetching them failed: %v; retrying at the next change", p.cfg.Name, v, err)
+		return
+	}
+
+	p.settings.mu.Lock()
+	var changed, needRestart []string
+	for _, d := range p.settings.declared {
+		if p.settings.values[d.Key] == values[d.Key] {
+			continue
+		}
+		changed = append(changed, d.Key)
+		if !d.Live {
+			needRestart = append(needRestart, d.Key)
+		}
+	}
+	p.settings.values, p.settings.fetched, p.settings.failed = values, version, 0
+	// Once a startup-only key changed, the plugin is behind until it
+	// restarts, whatever changes after.
+	if len(needRestart) > 0 {
+		p.settings.stale = true
+	}
+	stale := p.settings.stale
+	if !stale {
+		p.settings.version = version
+	}
+	hooks := append([]func([]string){}, p.settings.hooks...)
+	p.settings.mu.Unlock()
+
+	switch {
+	case len(changed) == 0:
+	case !stale:
+		log.Printf("[plugin] %s settings version %d applied: %s", p.cfg.Name, version, strings.Join(changed, ", "))
+	default:
+		log.Printf("[plugin] %s settings version %d fetched; some apply only at the next start (%s now)", p.cfg.Name, version, strings.Join(changed, ", "))
+	}
+	if len(changed) > 0 {
+		for _, fn := range hooks {
+			fn(changed)
+		}
+	}
 }
