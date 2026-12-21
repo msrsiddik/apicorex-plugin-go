@@ -66,3 +66,31 @@ func TestRequireStepUp(t *testing.T) {
 		})
 	}
 }
+
+// An account is sent to its own step-up, and passes on its own proof.
+func TestRequireStepUpForAccounts(t *testing.T) {
+	gin.SetMode(gin.ReleaseMode)
+	r := gin.New()
+	r.POST("/pay", RequireStepUp(0), func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	send := func(userType, at string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/pay", nil)
+		req.Header.Set(HeaderUserType, userType)
+		if at != "" {
+			req.Header.Set(HeaderStepUpAt, at)
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+	for userType, want := range map[string]string{UserTypeAccount: AccountStepUpPath, "staff": StepUpPath, "": StepUpPath} {
+		w := send(userType, "")
+		var body StepUpRequiredResponse
+		json.Unmarshal(w.Body.Bytes(), &body) //nolint:errcheck
+		if w.Code != http.StatusForbidden || body.StepUp != want {
+			t.Fatalf("%q: %d %+v", userType, w.Code, body)
+		}
+	}
+	if w := send(UserTypeAccount, ago(time.Minute)); w.Code != http.StatusNoContent {
+		t.Fatalf("fresh account: %d", w.Code)
+	}
+}

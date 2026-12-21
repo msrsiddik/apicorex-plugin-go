@@ -27,6 +27,19 @@ const stepUpSkew = time.Minute
 // state, POST …/start for a code, POST …/verify to confirm it.
 const StepUpPath = "/auth/step-up"
 
+// AccountStepUpPath is the same for a student's or guardian's account: the
+// device's step-up key (fingerprint or screen lock) or a code to the
+// account's phone.
+const AccountStepUpPath = "/accounts/step-up"
+
+// stepUpPathFor is where the caller confirms.
+func stepUpPathFor(c *gin.Context) string {
+	if UserType(c) == UserTypeAccount {
+		return AccountStepUpPath
+	}
+	return StepUpPath
+}
+
 // StepUpAt is when the session last proved who it is; zero when Core reported
 // nothing.
 func StepUpAt(c *gin.Context) time.Time {
@@ -85,7 +98,7 @@ func RequireStepUp(window time.Duration) gin.HandlerFunc {
 			Error:         "confirm it is you first",
 			Code:          "step_up_required",
 			MaxAgeSeconds: int(window.Seconds()),
-			StepUp:        StepUpPath,
+			StepUp:        stepUpPathFor(c),
 		})
 	}
 }
