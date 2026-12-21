@@ -213,9 +213,11 @@ type Migration struct {
 }
 
 type route struct {
-	Method     string   `json:"method"`
-	Path       string   `json:"path"`
-	Public     bool     `json:"public"`
+	Method string `json:"method"`
+	Path   string `json:"path"`
+	Public bool   `json:"public"`
+	// Accounts opens the route to students and guardians (ForAccounts).
+	Accounts   bool     `json:"accounts,omitempty"`
 	Permission string   `json:"permission,omitempty"` // required permission; "" = any authenticated
 	Tags       []string `json:"tags,omitempty"`
 }
@@ -243,6 +245,7 @@ type Plugin struct {
 	spec       ginopenapi.Generator
 	routes     []route
 	public     map[string]bool
+	accounts   map[string]bool   // paths open to accounts (account.go)
 	perms      map[string]string // "METHOD path" -> required permission
 	migrations []Migration
 	nav        []NavItem
@@ -305,7 +308,7 @@ func New(cfg Config) *Plugin {
 		option.WithSecurity("bearerAuth", option.SecurityHTTPBearer("Bearer")),
 		option.WithGlobalSecurity("bearerAuth"),
 	)
-	return &Plugin{cfg: cfg, engine: engine, spec: spec, public: map[string]bool{}, perms: map[string]string{}, heartbeatEvery: 15 * time.Second}
+	return &Plugin{cfg: cfg, engine: engine, spec: spec, public: map[string]bool{}, accounts: map[string]bool{}, perms: map[string]string{}, heartbeatEvery: 15 * time.Second}
 }
 
 // Handler is the plugin's HTTP handler, every route included — for tests
@@ -537,6 +540,9 @@ func (p *Plugin) buildManifest() map[string]any {
 	for i := range routes {
 		if p.public[routes[i].Path] {
 			routes[i].Public = true
+		}
+		if p.accounts[routes[i].Path] {
+			routes[i].Accounts = true
 		}
 		if perm, ok := p.perms[routes[i].Method+" "+routes[i].Path]; ok {
 			routes[i].Permission = perm

@@ -211,6 +211,25 @@ them. `APICOREX_HEADER_SIGNING=enforce` in the environment enforces whatever
 Core asks; nothing makes a plugin looser than Core. `SigningMode()` reports the
 mode in effect. The format is in Core's `PLUGIN_GUIDE.md` ("Signed headers").
 
+## Student and guardian accounts
+
+Students and guardians sign in to Identity with a phone code and a device
+key. Core checks their token and its DPoP proof, then lets them reach only the
+routes you open to them:
+
+```go
+p.ForAccounts("/my/results")
+p.GET("/my/results", plugin.RequireAccount(plugin.AccountStudent), func(c *gin.Context) {
+	id := plugin.AccountID(c) // "ac_…"; no tenant headers for an account
+	...
+})
+```
+
+Any other route refuses an account at the gateway. `RequireAccount` checks
+again in the plugin, optionally for a kind; `AccountKind` is `student` or
+`guardian`. The contract is in Core's `PLUGIN_GUIDE.md` ("Student and
+guardian accounts").
+
 ## Internal routes with named callers
 
 `InternalFrom(method, path, callers, handler)` registers a route Core never
