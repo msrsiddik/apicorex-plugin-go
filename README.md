@@ -185,6 +185,20 @@ the first answer nothing is paused, and while Identity is unreachable the last
 state holds. Name in `Enforces` exactly the switches you act on — the console
 shows the others as not enforced.
 
+A plugin that keeps its own sessions (a portal's guardians, say) also ends them
+on the console's mass sign-outs:
+
+```go
+OnSignOuts: func(ctx context.Context, so []plugin.SignOut) error {
+    // revoke sessions issued before s.At, for each s by s.Scope:
+    // everyone, tenant (s.TenantSlug), app_version (plugin.OlderVersion(v, s.Below))
+    return nil
+},
+```
+
+It runs once at the start and again whenever the list changes, with the whole
+list, so it must be safe to repeat; an error is retried with backoff.
+
 ## Core's signed headers
 
 Core signs the `X-ApiCoreX-*` headers it injects, and sends its public keys and

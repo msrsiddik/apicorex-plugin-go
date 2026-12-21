@@ -24,6 +24,8 @@ type fakeIdentity struct {
 	key      string
 	enforces string
 	calls    int
+	signOuts []SignOut
+	hold     time.Duration // how long an up-to-date request is held; 0: 2s
 }
 
 func newFakeIdentity() *fakeIdentity {
@@ -57,14 +59,21 @@ func (f *fakeIdentity) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if held {
 		select {
 		case <-ch:
-		case <-time.After(2 * time.Second):
+		case <-time.After(holdFor(f.hold)):
 		case <-r.Context().Done():
 			return
 		}
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	json.NewEncoder(w).Encode(map[string]any{"version": f.version, "switches": f.state})
+	json.NewEncoder(w).Encode(map[string]any{"version": f.version, "switches": f.state, "signouts": f.signOuts})
+}
+
+func holdFor(d time.Duration) time.Duration {
+	if d == 0 {
+		return 2 * time.Second
+	}
+	return d
 }
 
 func waitFor(t *testing.T, what string, cond func() bool) time.Duration {
@@ -151,5 +160,120 @@ func TestTimedPauseEndsInThePlugin(t *testing.T) {
 	p.switches.state = map[string]SwitchState{"a": {Paused: true, Until: &past}, "b": {Paused: true, Until: &future}}
 	if p.SwitchPaused("a") || !p.SwitchPaused("b") {
 		t.Fatal("until not honoured")
+	}
+}
+
+func (f *fakeIdentity) signOut(so SignOut) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.version++
+	f.signOuts = append(f.signOuts, so)
+	close(f.changed)
+	f.changed = make(chan struct{})
+}
+
+func TestFollowSignOuts(t *testing.T) {
+	fi := newFakeIdentity()
+	at := time.Now().UTC().Truncate(time.Second)
+	fi.signOuts = []SignOut{{ID: 1, Scope: SignOutEveryone, At: at}}
+	fi.hold = 50 * time.Millisecond // up-to-date answers come back often
+	srv := httptest.NewServer(fi)
+	defer srv.Close()
+	p := New(Config{Name: "edukorno"})
+
+	var mu sync.Mutex
+	var got [][]SignOut
+	fail, tries := 0, 0
+	apply := func(_ context.Context, s []SignOut) error {
+		mu.Lock()
+		defer mu.Unlock()
+		tries++
+		if fail > 0 {
+			fail--
+			return context.DeadlineExceeded
+		}
+		got = append(got, s)
+		return nil
+	}
+	calls := func() int { mu.Lock(); defer mu.Unlock(); return len(got) }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go p.FollowSwitches(ctx, SwitchesConfig{IdentityURL: srv.URL, Key: "k", OnSignOuts: apply})
+
+	// Once at the start, with what Identity has.
+	waitFor(t, "the first sign-outs", func() bool { return calls() == 1 })
+	mu.Lock()
+	if len(got[0]) != 1 || got[0][0].Scope != SignOutEveryone || !got[0][0].At.Equal(at) {
+		t.Errorf("first = %+v", got[0])
+	}
+	mu.Unlock()
+	if so := p.SignOuts(); len(so) != 1 || so[0].ID != 1 {
+		t.Errorf("SignOuts() = %+v", so)
+	}
+
+	// Not again while nothing changes, though answers keep coming.
+	time.Sleep(300 * time.Millisecond)
+	if n := calls(); n != 1 {
+		t.Fatalf("applied %d times with nothing new", n)
+	}
+
+	// A new one: applied again, the whole list; a failure is retried.
+	mu.Lock()
+	fail = 1
+	mu.Unlock()
+	fi.signOut(SignOut{ID: 2, Scope: SignOutTenant, TenantID: "t1", TenantSlug: "demo", At: at})
+	waitFor(t, "the retried sign-outs", func() bool { return calls() == 2 })
+	mu.Lock()
+	if last := got[1]; len(last) != 2 || last[1].TenantSlug != "demo" || last[1].TenantID != "t1" {
+		t.Errorf("second = %+v", last)
+	}
+	mu.Unlock()
+	time.Sleep(300 * time.Millisecond)
+	if n := calls(); n != 2 {
+		t.Fatalf("applied %d times after the retry, want 2", n)
+	}
+
+	// A failure keeps failing: retried with backoff, not in a tight loop.
+	mu.Lock()
+	fail, tries = 1000, 0
+	mu.Unlock()
+	fi.signOut(SignOut{ID: 3, Scope: SignOutAppVersion, Below: "1.4.0", At: at})
+	time.Sleep(500 * time.Millisecond)
+	mu.Lock()
+	if tries < 1 || tries > 2 {
+		t.Errorf("%d tries in half a second of failing, want 1 or 2 (backoff)", tries)
+	}
+	fail = 0
+	mu.Unlock()
+	waitFor(t, "the sign-outs once they apply", func() bool { return calls() == 3 })
+
+	// A switch change with no new sign-out applies the list again: harmless,
+	// as applying must be.
+	fi.set("payments", SwitchState{Paused: true})
+	waitFor(t, "the pause", func() bool { return p.SwitchPaused("payments") })
+}
+
+func TestOlderVersion(t *testing.T) {
+	for _, c := range []struct {
+		v, than string
+		want    bool
+	}{
+		{"1.2.0", "1.10.0", true},
+		{"1.10.0", "1.2.0", false},
+		{"1.4", "1.4.0", false},
+		{"1.4", "1.4.1", true},
+		{"1.4.1", "1.4", false},
+		{"v2.0.1+15", "2.0.2", true},
+		{"2.0.1-beta", "2.0.1", false},
+		{"", "1.0", false},
+		{"1.0", "", false},
+		{"abc", "1.0", false},
+		{"1.2.3.4.5", "9", false},
+		{"99999999", "1", false},
+		{"1", "99999999", false},
+	} {
+		if got := OlderVersion(c.v, c.than); got != c.want {
+			t.Errorf("OlderVersion(%q, %q) = %v, want %v", c.v, c.than, got, c.want)
+		}
 	}
 }

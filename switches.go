@@ -41,13 +41,43 @@ type SwitchesConfig struct {
 	// switch nobody enforces as doing nothing, so name exactly those you
 	// gate with PauseGate or SwitchPaused.
 	Enforces []string
+	// OnSignOuts, when set, is given Identity's recent mass sign-outs
+	// whenever the list changes (and once at the start), so the plugin can
+	// end sessions it keeps itself — sessions Identity cannot see. It must be
+	// safe to run again with sign-outs it already applied: end the sessions
+	// the sign-out covers that were issued before its At. An error is
+	// retried, with backoff, until it succeeds.
+	OnSignOuts func(ctx context.Context, signOuts []SignOut) error
+}
+
+// Mass sign-out scopes a plugin may be told of.
+const (
+	SignOutEveryone   = "everyone"
+	SignOutTenant     = "tenant"
+	SignOutAppVersion = "app_version"
+)
+
+// SignOut is one mass sign-out from Identity's console: end the sessions in
+// Scope that were issued before At. TenantID and TenantSlug name the
+// institution for SignOutTenant; Below is the version for SignOutAppVersion
+// (sessions of apps that reported an older one, see OlderVersion).
+type SignOut struct {
+	ID         int64     `json:"id"`
+	Scope      string    `json:"scope"`
+	TenantID   string    `json:"tenant_id,omitempty"`
+	TenantSlug string    `json:"tenant_slug,omitempty"`
+	Below      string    `json:"below,omitempty"`
+	At         time.Time `json:"at"`
 }
 
 type switchesState struct {
-	mu      sync.Mutex
-	version int64
-	known   bool
-	state   map[string]SwitchState
+	mu       sync.Mutex
+	version  int64
+	known    bool
+	state    map[string]SwitchState
+	signOuts []SignOut
+	// retry asks Identity again at once: the last sign-outs were not applied.
+	retry bool
 }
 
 // switchWait is how long one long-poll asks Identity to hold; the client
@@ -93,7 +123,7 @@ func (p *Plugin) FollowSwitches(ctx context.Context, cfg SwitchesConfig) {
 func (p *Plugin) pollSwitches(ctx context.Context, client *http.Client, cfg SwitchesConfig) error {
 	p.switches.mu.Lock()
 	after := int64(-1)
-	if p.switches.known {
+	if p.switches.known && !p.switches.retry {
 		after = p.switches.version
 	}
 	p.switches.mu.Unlock()
@@ -119,15 +149,27 @@ func (p *Plugin) pollSwitches(ctx context.Context, client *http.Client, cfg Swit
 	var r struct {
 		Version  int64                  `json:"version"`
 		Switches map[string]SwitchState `json:"switches"`
+		SignOuts []SignOut              `json:"signouts"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
 		return fmt.Errorf("decode switches: %w", err)
 	}
 	p.switches.mu.Lock()
 	changed := !p.switches.known || r.Version != p.switches.version
+	apply := changed || p.switches.retry
 	old := p.switches.state
 	p.switches.version, p.switches.state, p.switches.known = r.Version, r.Switches, true
+	p.switches.signOuts = r.SignOuts
 	p.switches.mu.Unlock()
+	if apply && cfg.OnSignOuts != nil {
+		err := cfg.OnSignOuts(ctx, r.SignOuts)
+		p.switches.mu.Lock()
+		p.switches.retry = err != nil
+		p.switches.mu.Unlock()
+		if err != nil {
+			return fmt.Errorf("apply sign-outs: %w", err)
+		}
+	}
 	if changed {
 		for k, s := range r.Switches {
 			if was := old[k]; was.Paused != s.Paused {
@@ -148,6 +190,58 @@ func (p *Plugin) Switch(key string) (SwitchState, bool) {
 		s.Paused = false
 	}
 	return s, ok && p.switches.known
+}
+
+// SignOuts returns Identity's recent mass sign-outs as last fetched.
+func (p *Plugin) SignOuts() []SignOut {
+	p.switches.mu.Lock()
+	defer p.switches.mu.Unlock()
+	return append([]SignOut(nil), p.switches.signOuts...)
+}
+
+// OlderVersion reports whether app version v is older than than. Versions
+// are dotted numbers ("1.4.2", a leading "v" allowed); anything after "+" or
+// "-" is ignored, and missing parts count as 0. False when either cannot be
+// read: a session that did not say its version is not "older".
+func OlderVersion(v, than string) bool {
+	a, okA := parseVersion(v)
+	b, okB := parseVersion(than)
+	if !okA || !okB {
+		return false
+	}
+	for i := 0; i < max(len(a), len(b)); i++ {
+		x, y := 0, 0
+		if i < len(a) {
+			x = a[i]
+		}
+		if i < len(b) {
+			y = b[i]
+		}
+		if x != y {
+			return x < y
+		}
+	}
+	return false
+}
+
+func parseVersion(v string) ([]int, bool) {
+	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+	if i := strings.IndexAny(v, "+- "); i >= 0 {
+		v = v[:i]
+	}
+	parts := strings.Split(v, ".")
+	if v == "" || len(parts) > 4 {
+		return nil, false
+	}
+	out := make([]int, len(parts))
+	for i, p := range parts {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 0 || n > 1_000_000 {
+			return nil, false
+		}
+		out[i] = n
+	}
+	return out, true
 }
 
 // SwitchPaused reports whether key is paused now.
