@@ -21,6 +21,12 @@ import (
 const (
 	HeaderAccountID   = "X-ApiCoreX-Account-ID"
 	HeaderAccountKind = "X-ApiCoreX-Account-Kind"
+	// HeaderAccountApproved is "true" when the account's device is approved:
+	// the account's first device, or one an approved device let in. A device
+	// signed in with the phone's code alone, still waiting for that answer,
+	// has no such header — nor does any request through a Core too old to
+	// send it, so a route that needs it stays shut rather than open.
+	HeaderAccountApproved = "X-ApiCoreX-Account-Approved"
 )
 
 // UserTypeAccount is X-ApiCoreX-User-Type for an account.
@@ -40,6 +46,19 @@ func AccountID(c *gin.Context) string { return c.GetHeader(HeaderAccountID) }
 // account.
 func AccountKind(c *gin.Context) string { return c.GetHeader(HeaderAccountKind) }
 
+// AccountApproved reports whether the account's device is approved (see
+// HeaderAccountApproved). False for anyone but an account.
+func AccountApproved(c *gin.Context) bool {
+	return UserType(c) == UserTypeAccount && c.GetHeader(HeaderAccountApproved) == "true"
+}
+
+// NotApprovedResponse is the 403 RequireApprovedAccount answers. The app
+// asks the person to let this phone in from their earlier one.
+type NotApprovedResponse struct {
+	Error string `json:"error" example:"allow this phone from your earlier phone first"`
+	Code  string `json:"code" example:"not_approved"`
+}
+
 // ForAccounts opens a route to accounts as well as to staff. A route that
 // only accounts may use adds RequireAccount.
 func (p *Plugin) ForAccounts(path string) { p.accounts[path] = true }
@@ -47,7 +66,15 @@ func (p *Plugin) ForAccounts(path string) { p.accounts[path] = true }
 // RequireAccount refuses a request that is not from an account — defence in
 // depth behind Core, which sends an account only to routes opened with
 // ForAccounts. kinds, when given, are the kinds allowed.
-func RequireAccount(kinds ...string) gin.HandlerFunc {
+func RequireAccount(kinds ...string) gin.HandlerFunc { return requireAccount(false, kinds) }
+
+// RequireApprovedAccount is RequireAccount for a route that reaches records
+// or acts for the account: a device still waiting for approval gets 403
+// not_approved (NotApprovedResponse). Its sign-in took only a code sent to
+// the account's phone, and a code can be read off someone else's screen.
+func RequireApprovedAccount(kinds ...string) gin.HandlerFunc { return requireAccount(true, kinds) }
+
+func requireAccount(approved bool, kinds []string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id, kind := AccountID(c), AccountKind(c)
 		if id == "" || UserType(c) != UserTypeAccount {
@@ -63,6 +90,11 @@ func RequireAccount(kinds ...string) gin.HandlerFunc {
 				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "not for this kind of account"})
 				return
 			}
+		}
+		if approved && !AccountApproved(c) {
+			c.AbortWithStatusJSON(http.StatusForbidden, NotApprovedResponse{
+				Error: "allow this phone from your earlier phone first", Code: "not_approved"})
+			return
 		}
 		c.Next()
 	}

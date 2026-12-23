@@ -72,3 +72,53 @@ func TestRequireAccount(t *testing.T) {
 		}
 	}
 }
+
+// A device waiting for approval, or a request through a Core that does not
+// say, is held back; only "true" lets it through.
+func TestRequireApprovedAccount(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.GET("/records", RequireApprovedAccount(), func(c *gin.Context) { c.Status(200) })
+	r.GET("/guardians", RequireApprovedAccount(AccountGuardian), func(c *gin.Context) { c.Status(200) })
+	r.GET("/open", RequireAccount(), func(c *gin.Context) { c.Status(200) })
+	call := func(path string, h map[string]string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", path, nil)
+		for k, v := range h {
+			req.Header.Set(k, v)
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+	account := func(kind, approved string) map[string]string {
+		h := map[string]string{HeaderAccountID: "ac_1", HeaderAccountKind: kind, HeaderUserType: UserTypeAccount}
+		if approved != "" {
+			h[HeaderAccountApproved] = approved
+		}
+		return h
+	}
+	if w := call("/records", account(AccountStudent, "true")); w.Code != 200 {
+		t.Fatalf("approved: %d %s", w.Code, w.Body)
+	}
+	for _, v := range []string{"", "false", "1", "TRUE"} {
+		w := call("/records", account(AccountStudent, v))
+		if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), `"code":"not_approved"`) {
+			t.Errorf("approved=%q: %d %s", v, w.Code, w.Body)
+		}
+		// RequireAccount alone does not ask.
+		if w := call("/open", account(AccountStudent, v)); w.Code != 200 {
+			t.Errorf("RequireAccount, approved=%q: %d", v, w.Code)
+		}
+	}
+	// The kind is checked first; anyone else is still 401.
+	if w := call("/guardians", account(AccountStudent, "true")); w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "not_approved") {
+		t.Fatalf("student on a guardians' route: %d %s", w.Code, w.Body)
+	}
+	staff := map[string]string{HeaderUserID: "u_1", HeaderUserType: "tenant_user", HeaderAccountApproved: "true"}
+	if w := call("/records", staff); w.Code != http.StatusUnauthorized {
+		t.Fatalf("staff: %d", w.Code)
+	}
+	if AccountApproved(&gin.Context{Request: httptest.NewRequest("GET", "/", nil)}) {
+		t.Fatal("no headers counted as approved")
+	}
+}
