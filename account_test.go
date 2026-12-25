@@ -41,6 +41,9 @@ func TestRequireAccount(t *testing.T) {
 	r := gin.New()
 	r.GET("/any", RequireAccount(), func(c *gin.Context) { c.String(200, AccountID(c)+" "+AccountKind(c)) })
 	r.GET("/guardians", RequireAccount(AccountGuardian), func(c *gin.Context) { c.Status(200) })
+	r.GET("/students", RequireAccount(AccountStudent), func(c *gin.Context) { c.Status(200) })
+	r.GET("/either", RequireAccount(AccountStudent, AccountGuardian), func(c *gin.Context) { c.Status(200) })
+	guardianH := map[string]string{HeaderAccountID: "ac_2", HeaderAccountKind: AccountGuardian, HeaderUserType: UserTypeAccount}
 	call := func(path string, h map[string]string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("GET", path, nil)
 		for k, v := range h {
@@ -54,8 +57,18 @@ func TestRequireAccount(t *testing.T) {
 	if w := call("/any", student); w.Code != 200 || w.Body.String() != "ac_1 student" {
 		t.Fatalf("student: %d %s", w.Code, w.Body.String())
 	}
-	if w := call("/guardians", student); w.Code != http.StatusForbidden {
-		t.Fatalf("student on a guardians' route: %d", w.Code)
+	if w := call("/guardians", student); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), `"code":"not_guardian"`) {
+		t.Fatalf("student on a guardians' route: %d %s", w.Code, w.Body)
+	}
+	if w := call("/students", guardianH); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), `"code":"not_student"`) {
+		t.Fatalf("guardian on a students' route: %d %s", w.Code, w.Body)
+	}
+	if w := call("/either", map[string]string{HeaderAccountID: "ac_3", HeaderAccountKind: "tutor", HeaderUserType: UserTypeAccount}); w.Code != http.StatusForbidden ||
+		!strings.Contains(w.Body.String(), `"code":"wrong_account_kind"`) {
+		t.Fatalf("another kind on a two-kind route: %d %s", w.Code, w.Body)
+	}
+	if w := call("/either", student); w.Code != 200 {
+		t.Fatalf("student on a two-kind route: %d", w.Code)
 	}
 	guardian := map[string]string{HeaderAccountID: "ac_2", HeaderAccountKind: AccountGuardian, HeaderUserType: UserTypeAccount}
 	if w := call("/guardians", guardian); w.Code != 200 {
@@ -111,7 +124,7 @@ func TestRequireApprovedAccount(t *testing.T) {
 		}
 	}
 	// The kind is checked first; anyone else is still 401.
-	if w := call("/guardians", account(AccountStudent, "true")); w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "not_approved") {
+	if w := call("/guardians", account(AccountStudent, "false")); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), `"code":"not_guardian"`) {
 		t.Fatalf("student on a guardians' route: %d %s", w.Code, w.Body)
 	}
 	staff := map[string]string{HeaderUserID: "u_1", HeaderUserType: "tenant_user", HeaderAccountApproved: "true"}

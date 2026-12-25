@@ -227,7 +227,9 @@ p.GET("/my/results", plugin.RequireAccount(plugin.AccountStudent), func(c *gin.C
 
 Any other route refuses an account at the gateway. `RequireAccount` checks
 again in the plugin, optionally for a kind; `AccountKind` is `student` or
-`guardian`. The contract is in Core's `PLUGIN_GUIDE.md` ("Student and
+`guardian`. Another kind gets 403 with a code the app can say something
+about: `not_student`, `not_guardian`, or `wrong_account_kind` on a route open
+to more than one kind (`WrongKindResponse`). The contract is in Core's `PLUGIN_GUIDE.md` ("Student and
 guardian accounts"). `RequireStepUp` works for accounts too and sends them to
 `/accounts/step-up` (`AccountStepUpPath`) to confirm.
 

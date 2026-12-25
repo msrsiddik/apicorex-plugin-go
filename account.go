@@ -59,13 +59,36 @@ type NotApprovedResponse struct {
 	Code  string `json:"code" example:"not_approved"`
 }
 
+// WrongKindResponse is the 403 RequireAccount answers another kind of
+// account: code not_student on a students' route, not_guardian on a
+// guardians', wrong_account_kind where more than one kind may come. The
+// app says which account the action needs rather than "not allowed".
+type WrongKindResponse struct {
+	Error string `json:"error" example:"for a student's account"`
+	Code  string `json:"code" example:"not_student"`
+}
+
+// wrongKind is the refusal for a route open to kinds.
+func wrongKind(kinds []string) WrongKindResponse {
+	if len(kinds) == 1 {
+		switch kinds[0] {
+		case AccountStudent:
+			return WrongKindResponse{Error: "for a student's account", Code: "not_student"}
+		case AccountGuardian:
+			return WrongKindResponse{Error: "for a guardian's account", Code: "not_guardian"}
+		}
+	}
+	return WrongKindResponse{Error: "not for this kind of account", Code: "wrong_account_kind"}
+}
+
 // ForAccounts opens a route to accounts as well as to staff. A route that
 // only accounts may use adds RequireAccount.
 func (p *Plugin) ForAccounts(path string) { p.accounts[path] = true }
 
 // RequireAccount refuses a request that is not from an account — defence in
 // depth behind Core, which sends an account only to routes opened with
-// ForAccounts. kinds, when given, are the kinds allowed.
+// ForAccounts. kinds, when given, are the kinds allowed; another kind gets
+// 403 WrongKindResponse.
 func RequireAccount(kinds ...string) gin.HandlerFunc { return requireAccount(false, kinds) }
 
 // RequireApprovedAccount is RequireAccount for a route that reaches records
@@ -87,7 +110,7 @@ func requireAccount(approved bool, kinds []string) gin.HandlerFunc {
 				ok = ok || k == kind
 			}
 			if !ok {
-				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "not for this kind of account"})
+				c.AbortWithStatusJSON(http.StatusForbidden, wrongKind(kinds))
 				return
 			}
 		}
