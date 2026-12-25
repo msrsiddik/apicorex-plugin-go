@@ -58,6 +58,7 @@ rather than replanted with their commits.
 | `RequirePermission`, feature guards | Enforcement helpers |
 | `pgdb.Open`, `WithTenant`, `InTx` | A Postgres pool configured from Core's dashboard or `DATABASE_URL`, reloaded in place when the dashboard changes it (separate package — see below) |
 | `Restarting` | Whether `Run` returned because Core asked for a restart |
+| `Stopping` | Done once `Run` is told to end, by its context or by Core: let go of the requests you hold open on purpose |
 | `DeclareSettings`, `LoadSettings`, `SettingValue` / `SettingInt` / `SettingBool` / `SettingDuration` | Settings set from Core's dashboard, the environment still winning |
 
 ## Two things worth reading before you use it
@@ -103,6 +104,16 @@ one and logs why, so a mistyped DSN does not take a running plugin down.
 A restart sent from the dashboard makes `Run` return nil; return from `main`
 and your supervisor (`restart: unless-stopped`) starts a fresh process. The
 plugin stays registered on the way out and Core answers `503` until it is back.
+
+Either way out, `Run` gives requests under way up to five seconds to finish. A
+handler that holds one open on purpose, a long poll, must watch `Stopping`, or
+every stop takes the whole five:
+
+```go
+ctx, cancel := context.WithTimeout(c.Request.Context(), wait)
+defer cancel()
+defer context.AfterFunc(p.Stopping(), cancel)()
+```
 
 Options:
 

@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/gin-gonic/gin"
 )
 
 // fakeCore answers the control-plane calls a plugin makes and records them.
@@ -290,5 +293,86 @@ func TestReloadCommandWithNoPool(t *testing.T) {
 	_, results, _ := core.snapshot()
 	if results[0]["ok"] != false {
 		t.Fatalf("%v", results[0])
+	}
+}
+
+// A handler that holds a request until Stopping is let go by either way out,
+// so Run ends at once instead of after its five seconds. An ordinary request
+// still finishes.
+func TestStoppingLetsHeldRequestsGo(t *testing.T) {
+	for _, c := range []struct{ name, reply string }{
+		{"its context", `{"acknowledged":true}`},
+		{"a restart from Core", `{"acknowledged":true,"command":{"id":9,"kind":"restart"}}`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			lis, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			addr := lis.Addr().String()
+			lis.Close()
+			core := newFakeCore(t, `{"acknowledged":true}`, c.reply)
+			p := testPlugin(core)
+			p.cfg.PluginAddr = addr
+			p.heartbeatEvery = 200 * time.Millisecond
+			asked := make(chan struct{}, 2)
+			p.engine.GET("/held", func(c *gin.Context) {
+				asked <- struct{}{}
+				select {
+				case <-p.Stopping().Done():
+					c.Status(http.StatusServiceUnavailable)
+				case <-time.After(20 * time.Second):
+					c.Status(http.StatusOK)
+				}
+			})
+			p.engine.GET("/slow", func(c *gin.Context) {
+				asked <- struct{}{}
+				time.Sleep(400 * time.Millisecond)
+				c.Status(http.StatusOK)
+			})
+
+			if p.Stopping().Err() != nil {
+				t.Fatal("stopping before Run")
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- p.Run(ctx) }()
+
+			for b, _, _ := core.snapshot(); len(b) == 0; b, _, _ = core.snapshot() {
+				time.Sleep(time.Millisecond) // until it is registered
+			}
+			codes := make(chan string, 2)
+			for _, path := range []string{"/held", "/slow"} {
+				go func() {
+					resp, err := http.Get("http://" + addr + path)
+					if err != nil {
+						codes <- path + " " + err.Error()
+						return
+					}
+					resp.Body.Close()
+					codes <- path + " " + resp.Status[:3]
+				}()
+			}
+			<-asked
+			<-asked
+			start := time.Now()
+			if !strings.Contains(c.reply, "restart") {
+				cancel()
+			}
+			got := map[string]bool{<-codes: true, <-codes: true}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if took := time.Since(start); took > 2*time.Second {
+				t.Errorf("Run ended after %s", took)
+			}
+			if !got["/held 503"] || !got["/slow 200"] {
+				t.Errorf("answers: %v", got)
+			}
+			if p.Stopping().Err() == nil {
+				t.Error("not stopping after Run")
+			}
+		})
 	}
 }

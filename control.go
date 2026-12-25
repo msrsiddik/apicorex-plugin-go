@@ -117,6 +117,13 @@ func (p *Plugin) AttachDB(h DBHook) { p.db = h }
 // supervisor start it again — but may want to say so in its log.
 func (p *Plugin) Restarting() bool { return p.restarting.Load() }
 
+// Stopping is done once Run has been told to end: its context is over, or
+// Core asked for a restart. A handler that holds a request open on purpose (a
+// long poll) should let it go then: Run waits up to five seconds for the
+// requests under way, and the plugin is away for that much longer. Ordinary
+// requests need not look at it; they are given that time to finish.
+func (p *Plugin) Stopping() context.Context { return p.stopping }
+
 // heartbeatReply is Core's answer to a heartbeat. An older Core sends only
 // acknowledged, which leaves both of these zero: nothing to do.
 type heartbeatReply struct {

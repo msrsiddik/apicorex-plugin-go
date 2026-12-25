@@ -262,6 +262,8 @@ type Plugin struct {
 	db             DBHook
 	stop           context.CancelFunc
 	restarting     atomic.Bool
+	stopping       context.Context // see Stopping
+	setStopping    context.CancelFunc
 	noticedVersion int64
 	// heartbeatEvery is 15s; tests shorten it.
 	heartbeatEvery time.Duration
@@ -308,7 +310,9 @@ func New(cfg Config) *Plugin {
 		option.WithSecurity("bearerAuth", option.SecurityHTTPBearer("Bearer")),
 		option.WithGlobalSecurity("bearerAuth"),
 	)
-	return &Plugin{cfg: cfg, engine: engine, spec: spec, public: map[string]bool{}, accounts: map[string]bool{}, perms: map[string]string{}, heartbeatEvery: 15 * time.Second}
+	stopping, setStopping := context.WithCancel(context.Background())
+	return &Plugin{cfg: cfg, engine: engine, spec: spec, public: map[string]bool{}, accounts: map[string]bool{}, perms: map[string]string{}, heartbeatEvery: 15 * time.Second,
+		stopping: stopping, setStopping: setStopping}
 }
 
 // Handler is the plugin's HTTP handler, every route included — for tests
@@ -605,6 +609,7 @@ func (p *Plugin) buildManifest() map[string]any {
 func (p *Plugin) Run(ctx context.Context) error {
 	ctx, p.stop = context.WithCancel(ctx)
 	defer p.stop()
+	context.AfterFunc(ctx, p.setStopping)
 
 	manifest := p.buildManifest()
 	p.engine.GET("/_apicorex/manifest", func(c *gin.Context) { c.JSON(http.StatusOK, manifest) })
